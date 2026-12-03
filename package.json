@@ -3,19 +3,36 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.19.0" },
+  "engines": {
+    "node": ">=22.19.0"
+  },
   "scripts": {
     "dev": "tsx --env-file-if-exists=.env src/cli.ts",
+    "api": "tsx --env-file-if-exists=.env src/api/server.ts",
+    "infra:up": "docker compose -p zuse-code up -d --wait",
+    "infra:down": "docker compose -p zuse-code down",
+    "setup:local": "tsx --env-file-if-exists=.env src/setup-local.ts",
+    "db:migrate": "tsx --env-file-if-exists=.env src/db/commands.ts migrate",
+    "storage:init": "tsx --env-file-if-exists=.env src/db/commands.ts storage",
+    "test:api": "tsx --test --test-concurrency=1 test/integration/*.test.ts",
     "typecheck": "tsc --noEmit",
     "build": "tsc",
-    "test": "tsx --test test/*.test.ts"
+    "test": "tsx --test test/*.test.ts",
+    "test:docker": "tsx --test --test-concurrency=1 test/docker/*.test.ts",
+    "sandbox:build": "docker build -t zuse-tools:pi-1.8.0 docker/sandbox"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "3.1184.0",
     "@earendil-works/pi-ai": "1.8.0",
-    "@earendil-works/pi-coding-agent": "1.8.0"
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "fastify": "5.12.8",
+    "pg": "8.23.1",
+    "proper-lockfile": "4.1.2"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",
+    "@types/pg": "8.23.1",
+    "@types/proper-lockfile": "4.1.4",
     "tsx": "^4.21.0",
     "typescript": "^5.9.0"
   }
