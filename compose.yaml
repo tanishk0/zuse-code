@@ -1,0 +1,33 @@
+# Runs local PostgreSQL and S3-compatible object storage; credentials are development-only defaults.
+services:
+  postgres:
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    environment:
+      POSTGRES_USER: zuse
+      POSTGRES_PASSWORD: zuse-local-development
+      POSTGRES_DB: zuse
+    ports:
+      - "127.0.0.1:54329:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U zuse -d zuse"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  object-storage:
+    image: rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+    command: /data
+    environment:
+      RUSTFS_ACCESS_KEY: zuse-local
+      RUSTFS_SECRET_KEY: zuse-local-development
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_OBS_LOGGER_LEVEL: error
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - object-data:/data
+volumes:
+  postgres-data:
+  object-data:
