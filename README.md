@@ -1,78 +1,190 @@
+<!-- Explains how to run, understand and verify the implemented Zuse Code phases. -->
 # Zuse Code
 
-Phase 1: a minimal TypeScript coding agent powered by Pi SDK **1.8.0**.
-Pi owns the model/tool loop and conversation. Zuse selects the endpoint and tools,
-maps activity to product events, and handles cancellation and a run deadline.
+A TypeScript cloud coding agent built incrementally with Pi SDK **1.8.0**.
+Phases 1–4 are implemented: terminal conversations, model streaming, isolated
+Docker tools, saved-session recovery, and a PostgreSQL/S3-backed HTTP API.
+Pi owns the agent loop and context management.
 
 ## Run
 
-Requires Node.js 22.19+ and Bash (Git for Windows provides Bash on Windows).
+Requires Node.js 22.19+ and a running Docker engine configured for Linux containers.
+Bash on the host is only required for the optional local backend.
 
 ```powershell
 npm ci --ignore-scripts
-Copy-Item .env.example .env
+npm run infra:up
+npm run setup:local
+npm run sandbox:build
+npm run api
 ```
 
-Set `ZUSE_API_KEY` and `ZUSE_MODEL` in `.env`. Select a tool-capable model from
-your NVIDIA account; check its context/output limits before changing the defaults.
-The endpoint uses Pi's OpenAI-compatible provider. NVIDIA compatibility must be
-verified against the selected model with a live run; no model ID is hard-coded.
+`setup:local` preserves existing settings and generates missing development
+infrastructure settings and a private API token. Set `ZUSE_API_KEY` and
+`ZUSE_MODEL` to a tool-capable model available on your account. Configure its
+supported context/output limits. The default endpoint is NVIDIA's OpenAI-compatible
+API; the model ID is configurable. Never commit a real key.
 
 ```powershell
 npm run dev -- --help
 npm run dev
-npm run dev -- --workspace examples/fixture --prompt "Read sum.mjs and its test. Fix the addition bug without editing tests. Run node --test sum.test.mjs and report the result."
+npm run dev -- --list
+npm run dev -- --session <session-UUID>
+npm run dev -- --workspace examples/fixture --prompt "Read sum.mjs and its test. Fix any addition bug without editing tests. Run node --test sum.test.mjs and report the actual result."
 ```
 
-Without `--prompt`, type follow-up messages in the same conversation. `/exit`
-quits. Ctrl+C cancels an active run; at the prompt it exits. Failed one-shot runs
-return a nonzero exit code. The default two-minute deadline is configurable.
+**Docker is the default backend.** The input directory is copied into `/workspace`
+in a new container. Host files remain unchanged. Each Docker chat gets a printed
+session UUID. `/exit`, a one-shot command ending, or 15 minutes of idle time saves
+the workspace and removes compute. Reopen with `--session <UUID>`; the next
+instruction restores files into a fresh container with Pi's prior context.
+`/history` shows saved messages/tool results without thinking blocks; `/sleep`
+immediately saves and removes compute. Ctrl+C stops an active run and leaves an
+interactive chat available; at the prompt it exits. SIGTERM stops execution and
+exits. A failed one-shot run returns a nonzero code.
 
-The fixture intentionally starts with a failing test. The agent will modify it;
-copy it to a disposable directory if you want to repeat the exercise unchanged.
+**PostgreSQL and S3 are the default storage backend.** PostgreSQL stores users,
+sessions, runs, events and checkpoint references; S3 stores workspace archives and
+native Pi history. Local Compose runs PostgreSQL and RustFS with persistent Docker
+volumes. The runtime's local archive directories are disposable caches.
+The last committed checkpoint pair is authoritative; commands are never replayed
+automatically. See [Phase 4 setup and API](docs/phase-4.md).
 
-## How this phase works
+Old filesystem sessions remain untouched. To use the Phase 3 adapter explicitly:
 
-`CLI → Pi AgentSession → model → Pi tools → model → final response`
+```powershell
+npm run dev -- --storage local --list
+npm run dev -- --storage local --session <old-session-UUID>
+```
 
-- `src/config.ts`: validated endpoint, credentials and limits.
-- `src/agent.ts`: explicit Pi session configuration and run lifecycle.
-- `src/events.ts`: assistant text and tool activity; thinking is excluded.
-- `src/cli.ts`: terminal input, output and interrupt handling.
+The Phase 1 backend remains available explicitly for trusted local development:
 
-Tools: read, write, edit, bash, grep, find and ls. Tool partial results are exposed
-by the adapter; the CLI prints final tool output to avoid duplicated cumulative
-chunks. Tool errors are visible to Pi so it can correct them. A completed run
-means the loop ended, not that tests passed or the task was solved.
+```powershell
+npm run dev -- --backend local --workspace examples/fixture
+```
 
-This phase uses an **in-memory conversation**, retained for follow-ups until the
-process exits. Durable persistence comes in Phase 3. No project/global extensions,
-skills, prompt templates or project configuration are auto-loaded. Model prices
-are unconfigured; zero placeholder prices are not estimates of billed usage.
+Local mode executes commands with the host's permissions and environment. The
+workspace path is not a local security boundary. Docker mode never falls back to
+host execution if container provisioning or a remote tool fails.
 
-**Local trusted development only:** tools execute with this process's filesystem,
-network and environment permissions. The workspace directory is a starting path,
-not an isolation boundary. Shell commands can access environment credentials;
-use a disposable fixture and a development key. Docker isolation and credential
-separation are later phases. Credential redaction is best effort, not a sandbox.
+## Execution flow
+
+```text
+CLI → Pi AgentSession (host) → model endpoint (host)
+          ↓ tool call
+      Docker adapter → docker exec → Pi tool implementation (container)
+          ↑                              ↓
+      Zuse events ← tool result / partial output
+
+HTTP API → tracked in-process execution → same Pi/Docker runtime
+        ↘ PostgreSQL (metadata/events) + S3 (workspace/Pi history)
+```
+
+The container entrypoint executes tools only: no model connection, agent loop or
+credentials. Both sides pin Pi 1.8.0; the base image is pinned by digest and the
+image's npm dependencies use their own lockfile. Node 22 runs the small TypeScript
+executor directly using built-in type stripping.
+
+- `src/agent.ts`: model/session configuration, remote-tool allowlist, deadlines and cancellation.
+- `src/events.ts`: stable assistant/tool events, bounded display text, best-effort key redaction; no thinking blocks.
+- `src/cli.ts`: terminal chat, backend selection, interrupts and lifecycle cleanup.
+- `src/sandbox/docker.ts`: workspace import, container lifecycle and remote Pi tool definitions.
+- `src/sandbox/process.ts`: Docker CLI transport using argument arrays, output bounds and timeouts; no host shell interpolation.
+- `src/sandbox/archive.ts`: bounded binary archive transfer; archives are never extracted on the host.
+- `src/sessions/store.ts`: local metadata, immutable checkpoint pairs, checksums and exclusive locking.
+- `src/sessions/session.ts`: durable history, checkpoint boundaries, idle shutdown and recovery.
+- `src/sessions/postgres-store.ts`: database advisory locks, transactional checkpoint references and S3-backed history.
+- `src/db/`: PostgreSQL connections, migration execution and owner-scoped queries.
+- `migrations/`: checksummed SQL schema migrations.
+- `src/storage/s3.ts`: bounded S3 uploads/downloads and object cleanup.
+- `src/api/`: Fastify routes, development authentication and tracked run execution.
+- `compose.yaml`: local PostgreSQL and S3-compatible RustFS services with persistent volumes.
+- `docker/sandbox/executor.ts`: executes Pi's read/write/edit/bash/grep/find/ls implementations in Linux.
+- `docker/sandbox/cleanup.ts`: terminates tool processes, including detached children, while preserving the container's idle PID 1.
+
+All remote tools execute sequentially per sandbox. After every tool, remaining
+background processes are killed. Cancellation and tool timeouts perform the same
+cleanup before another tool can start. If process cleanup cannot be confirmed,
+the sandbox is disabled and container termination is attempted. Background servers
+and long-running watchers spanning tool calls are intentionally unsupported here.
+
+The adapter exposes partial tool output; the CLI prints finalized tool output to
+avoid repeating cumulative chunks. Tool failures go back to Pi for correction.
+A completed run means execution ended; it does not guarantee a solved task.
+
+## Phase 2 limits
+
+| Resource | Limit |
+|---|---|
+| CPU | 1 CPU |
+| RAM / RAM+swap | 512 MiB / 512 MiB |
+| Processes | 128 |
+| Writable workspace | 256 MiB tmpfs, owned by UID 1000; permits executable build/test scripts |
+| Temporary files | 64 MiB tmpfs |
+| Tool duration | 30 seconds by default; adapter configurable up to 120 seconds |
+| Run duration | 120 seconds by default; `ZUSE_RUN_TIMEOUT_MS` |
+| Tool transport output | 2 MiB per call |
+| Imported workspace | 2 MiB/file, 32 MiB total, 5,000 files |
+
+Tmpfs usage counts toward container memory. The root filesystem is read-only;
+tools run as UID 1000 with all capabilities dropped and no new privileges. No host
+bind mounts, Docker socket, ports or credentials are passed to the container.
+Workspace import excludes `.git`, `node_modules`, `.zuse`, `.ssh`, `.aws`, `.codex`,
+`.agents` and `.env*`; symlinks and nonregular entries are rejected. This is not a
+general secret scanner: choose an input directory containing only intended files.
+
+Networking is disabled in this phase. Node, Bash, Git, ripgrep and fd are preinstalled;
+external dependency installation requires a later controlled-network design. These
+restrictions are developmental defaults, not a claim of public multi-tenant safety.
+Docker hardening and the spec's public-release isolation gate still apply.
+
+No project/global extensions, skills, prompt templates or configuration are
+auto-loaded. Docker conversations are persisted; explicit local mode is still ephemeral. Model prices are not configured;
+zero placeholder prices do not represent billed costs.
 
 ## Verify
 
+JSON files cannot contain comments, so their purposes are documented here:
+
+| File | Purpose |
+|---|---|
+| `package.json` | Declares the application's dependencies and development commands. |
+| `package-lock.json` | Locks the application's exact dependency tree for reproducible installs. |
+| `tsconfig.json` | Configures strict TypeScript checking and compiled output. |
+| `docker/sandbox/package.json` | Declares the Pi dependency installed in the tool-execution image. |
+| `docker/sandbox/package-lock.json` | Locks the sandbox image's exact npm dependency tree. |
+
 ```powershell
-npm run typecheck
-npm test
 npm run build
+npm test
+npm run test:docker
+npm run test:api
 ```
 
-Integration tests use a local scripted OpenAI-compatible HTTP server and the real
-Pi SDK/tools. They validate tool execution, follow-up context, provider failures,
-cancellation and deadlines without spending provider tokens. They do not prove
-that a specific NVIDIA model follows instructions or supports tool calls.
+`npm test` runs Phase 1 regression tests using a local scripted model endpoint and
+real Pi tools. `npm run test:docker` requires the built image and running Docker;
+it runs real containers and fails if Docker is unavailable. It checks all seven
+tools, parallel independent workspaces, host-file preservation, resource settings,
+disk exhaustion, credential boundaries, cancellation, deadlines, detached-child
+cleanup, container removal and the host Pi loop calling remote tools. It also tests
+archive fidelity, saved context across app restarts, real idle shutdown, checkpoint
+integrity, and recovery from an app killed during a shell command. Test files run
+serially to avoid competing with each other's intentionally short deadlines.
+`test:api` additionally requires the Compose services. It uses an isolated database
+schema and temporary object bucket to verify migrations, ownership, validation,
+concurrency, cancellation, S3-backed restoration, and failed uploads.
 
-The later architecture keeps Pi in a trusted backend worker and supplies remote
-tool operations for Docker. No Docker, API server, database, queue, GitHub, web
-tools or frontend is implemented in this phase.
+A live smoke test also passed with the configured NVIDIA model
+`nvidia/nemotron-3-ultra-550b-a55b`: it wrote a file in Docker, ran the fixture test
+(1 pass, 0 failures) and read the generated file. The source workspace was unchanged.
+Model availability and behavior can vary; this is an observation, not a hard-coded default.
+
+The API defaults to `127.0.0.1:3001` with a development bearer token from `.env`.
+It accepts trusted workspace aliases until GitHub integration is added. **There is
+no Redis/BullMQ queue yet:** runs are persisted but execute inside the API process.
+Phase 5 adds durable background execution. GitHub OAuth/App access, web tools, SSE
+and frontend UI remain later phases; the API is not ready for arbitrary public users.
 
 Current dependency check: npm reports two moderate transitive advisories through
-`standardwebhooks` / `@stablelib/ed25519`; `npm audit fix --ignore-scripts` did not
+`standardwebhooks` / `@stablelib/ed25519`; the compatible `npm audit fix` did not
 resolve them. Review before deployment; this prototype does not use webhooks.
