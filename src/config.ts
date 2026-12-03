@@ -1,3 +1,4 @@
+// Reads and validates the model endpoint, credentials, token settings and run timeout from the environment.
 export interface AgentConfig {
   apiKey: string;
   baseUrl: string;
