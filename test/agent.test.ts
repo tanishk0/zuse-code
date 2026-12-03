@@ -1,6 +1,7 @@
+// Tests the real Pi loop against a scripted local model server, including tools, follow-ups and cancellation.
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -32,6 +33,8 @@ function callTool(response: ServerResponse, name: string, args: object) {
 async function harness(reply: (body: RequestBody, response: ServerResponse) => void, timeoutMs = 10000) {
   const workspace = await mkdtemp(join(tmpdir(), "zuse-phase1-"));
   await cp(resolve("examples/fixture"), workspace, { recursive: true });
+  // Make this regression test independent of edits from a user's live demo.
+  await writeFile(join(workspace, "sum.mjs"), "export function sum(a, b) { return a - b; }\n");
   const requests: RequestBody[] = [];
   let handlerError: unknown;
   const server = createServer(async (request, response) => {
