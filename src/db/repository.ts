@@ -1,0 +1,57 @@
+// Queries owner-scoped session/run records and persists activity using parameterized PostgreSQL statements.
+import { randomUUID } from "node:crypto";
+import type { Pool } from "pg";
+import type { AgentConfig } from "../config.js";
+import type { AgentEvent } from "../events.js";
+
+export class HttpError extends Error {
+  constructor(readonly statusCode: number, message: string) { super(message); }
+}
+export class Repository {
+  constructor(readonly pool: Pool) {}
+  async user(id: string, subject = `development:${id}`) {
+    await this.pool.query("INSERT INTO users(id,auth_subject) VALUES($1,$2) ON CONFLICT(id) DO NOTHING", [id, subject]);
+  }
+  async create(owner: string, workspace: string, title: string, config: AgentConfig) {
+    const { apiKey: _key, ...model } = config;
+    const result = await this.pool.query("INSERT INTO sessions(id,owner_id,title,workspace_ref,model_config) VALUES($1,$2,$3,$4,$5) RETURNING *",
+      [randomUUID(), owner, title, workspace, model]);
+    return result.rows[0];
+  }
+  async session(id: string, owner: string, includeDeleted = false) {
+    const result = await this.pool.query("SELECT * FROM sessions WHERE id=$1 AND owner_id=$2 AND ($3 OR status!='deleted')", [id, owner, includeDeleted]);
+    if (!result.rows[0]) throw new HttpError(404, "Session not found.");
+    return result.rows[0];
+  }
+  async sessions(owner: string) {
+    return (await this.pool.query(`SELECT s.*, (SELECT status FROM runs r WHERE r.session_id=s.id ORDER BY created_at DESC LIMIT 1) AS last_run_status
+      FROM sessions s WHERE owner_id=$1 AND status!='deleted' ORDER BY updated_at DESC LIMIT 100`, [owner])).rows;
+  }
+  async rename(id: string, owner: string, title: string) {
+    await this.session(id, owner);
+    return (await this.pool.query("UPDATE sessions SET title=$3,updated_at=now() WHERE id=$1 AND owner_id=$2 AND status!='deleted' RETURNING *", [id, owner, title])).rows[0];
+  }
+  async run(id: string, owner: string) {
+    const result = await this.pool.query("SELECT r.* FROM runs r JOIN sessions s ON s.id=r.session_id WHERE r.id=$1 AND s.owner_id=$2 AND s.status!='deleted'", [id, owner]);
+    if (!result.rows[0]) throw new HttpError(404, "Run not found.");
+    return result.rows[0];
+  }
+  async runs(session: string, owner: string) {
+    await this.session(session, owner);
+    return (await this.pool.query("SELECT * FROM runs WHERE session_id=$1 ORDER BY created_at ASC LIMIT 100", [session])).rows;
+  }
+  async events(run: string, owner: string, after = 0) {
+    await this.run(run, owner);
+    return (await this.pool.query("SELECT sequence::text, type, payload, created_at FROM events WHERE run_id=$1 AND sequence>$2 ORDER BY sequence LIMIT 1000", [run, after])).rows;
+  }
+  async appendEvent(run: string, event: AgentEvent) {
+    await this.pool.query("INSERT INTO events(run_id,type,payload) VALUES($1,$2,$3)", [run, event.type, event]);
+  }
+  async requestCancel(run: string, owner: string) {
+    await this.run(run, owner);
+    await this.pool.query("UPDATE runs SET cancel_requested=true WHERE id=$1 AND status IN ('queued','running')", [run]);
+  }
+  async cancelled(run: string) {
+    return Boolean((await this.pool.query("SELECT cancel_requested FROM runs WHERE id=$1", [run])).rows[0]?.cancel_requested);
+  }
+}
