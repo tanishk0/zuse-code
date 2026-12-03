@@ -1,3 +1,4 @@
+// Checks the fixture's addition behavior so the agent can verify its changes with a real test.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { sum } from "./sum.mjs";
