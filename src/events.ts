@@ -1,3 +1,4 @@
+// Converts Pi activity into Zuse events, bounds displayed tool text and provides API-key redaction.
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 
 export type RunStatus = "completed" | "failed" | "cancelled" | "timed_out";
