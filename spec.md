@@ -1,3 +1,4 @@
+<!-- Defines the agreed V1 product behavior, architecture, implementation phases and acceptance gates. -->
 # Zuse Code — V1 Specification
 
 ## 1. Goal
@@ -24,11 +25,11 @@ Sessions are open-ended. A completed run or created PR does not close the sessio
 | Layer | Technology |
 |---|---|
 | Frontend | React, Vite, TypeScript, Tailwind, shadcn/ui |
-| API | Node.js, TypeScript; HTTP framework and validation library chosen before implementation |
-| Database | PostgreSQL; TypeScript data access and migration tooling chosen before implementation |
+| API | Node.js, TypeScript, Fastify with JSON Schema validation |
+| Database | PostgreSQL, pg client, versioned checksummed SQL migrations |
 | Jobs | Redis + BullMQ with TypeScript workers |
 | Agent | Pi coding-agent TypeScript SDK inside a trusted worker, outside the sandbox |
-| Workspace storage | Object storage for workspace checkpoints; durable Pi history outside sandbox compute |
+| Workspace storage | S3-compatible object storage through AWS SDK v3; RustFS for local development |
 | Sandbox | Docker for V1 development; public release subject to the isolation gate below |
 | Streaming | Server-Sent Events (SSE) |
 | Authentication | GitHub OAuth for login; GitHub App for repository authorization |
@@ -172,6 +173,12 @@ Implement one milestone per request. Do not implement the next milestone until t
 | 11. Deployment and evaluation | Run remotely with the laptop disconnected; resolve retention and quota defaults; pass isolation/auth gates before public release; record success, latency, tokens and cost on fixed coding tasks with independent tests. |
 
 ## 10. Out of scope
+
+Phase 4 uses PostgreSQL/S3 by default, with development bearer identities and trusted
+workspace aliases until GitHub integration. API execution is tracked in-process;
+this is not durable queue delivery. Phase 5 adds Redis/BullMQ and worker fencing,
+and Phase 7 replaces development authentication with GitHub OAuth/App authorization.
+Existing Phase 3 filesystem sessions remain available through explicit local mode.
 
 Multiple repositories in one session, general repository creation (except the approved publishing fork flow), browser tools, live previews, browser IDE, interactive terminal, per-file publishing selection, mid-run steering, cross-session memory/RAG, multi-agent orchestration, MCP tools, scheduled tasks, LSP, user-managed skills, billing, paid tiers, shared task visibility/teams and custom compaction. Add only after explicit approval.
 
