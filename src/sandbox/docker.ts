@@ -1,0 +1,196 @@
+// Provisions isolated Docker workspaces, routes Pi tools into them and cleans up tool processes and containers.
+import { randomUUID } from "node:crypto";
+import { lstat, readdir, readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import {
+  createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition,
+  createBashToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition,
+} from "@earendil-works/pi-coding-agent";
+import { dockerCommand } from "./process.js";
+import { transferArchive } from "./archive.js";
+
+export const SANDBOX_IMAGE = "zuse-tools:pi-1.8.0";
+const tools = [createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition,
+  createBashToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition];
+type ToolResult = Awaited<ReturnType<ToolDefinition["execute"]>>;
+type ToolUpdate = Parameters<ToolDefinition["execute"]>[3];
+
+interface ImportFile { path: string; data: string; executable: boolean }
+const excluded = new Set([".git", "node_modules", ".zuse", ".ssh", ".aws", ".codex", ".agents"]);
+async function importFiles(directory: string): Promise<ImportFile[]> {
+  const root = resolve(directory);
+  if (!(await lstat(root)).isDirectory()) throw new Error("Import workspace must be a real directory.");
+  const files: ImportFile[] = [];
+  let total = 0;
+  async function walk(relative: string) {
+    for (const entry of await readdir(join(root, relative), { withFileTypes: true })) {
+      if (excluded.has(entry.name) || entry.name === ".env" || entry.name.startsWith(".env.")) continue;
+      const path = relative ? `${relative}/${entry.name}` : entry.name;
+      const info = await lstat(join(root, path));
+      if (info.isSymbolicLink()) throw new Error(`Symlinks are not imported in Phase 2: ${path}`);
+      if (info.isDirectory()) await walk(path);
+      else if (info.isFile()) {
+        total += info.size;
+        if (info.size > 2 * 1024 * 1024 || total > 32 * 1024 * 1024 || files.length >= 5000) {
+          throw new Error("Workspace import exceeds Phase 2 limits (2 MiB/file, 32 MiB total, 5000 files).");
+        }
+        files.push({ path, data: (await readFile(join(root, path))).toString("base64"), executable: Boolean(info.mode & 0o111) });
+      } else throw new Error(`Unsupported workspace entry: ${path}`);
+    }
+  }
+  await walk("");
+  return files;
+}
+
+export class DockerSandbox {
+  readonly name: string;
+  private closed = false;
+  private poisoned = false;
+  private active = false;
+  private constructor(readonly toolTimeoutMs: number, sessionId?: string) {
+    if (sessionId && !/^[0-9a-f-]{36}$/.test(sessionId)) throw new Error("Invalid sandbox session ID.");
+    this.name = sessionId ? `zuse-session-${sessionId}` : `zuse-${randomUUID()}`;
+  }
+
+  static async create(workspace: string | undefined, options: { toolTimeoutMs?: number; sessionId?: string; archive?: string } = {}) {
+    if (!workspace && !options.archive) throw new Error("A workspace or checkpoint archive is required.");
+    const files = workspace ? await importFiles(workspace) : [];
+    const timeout = options.toolTimeoutMs ?? 30000;
+    if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 120000) throw new Error("Tool timeout must be 1–120000 ms.");
+    const sandbox = new DockerSandbox(timeout, options.sessionId);
+    try {
+      await dockerCommand(["run", "-d", "--name", sandbox.name, "--label", "zuse.managed=phase2",
+        ...(options.sessionId ? ["--label", `zuse.session=${options.sessionId}`] : []),
+        "--pull=never", "--user", "1000:1000", "--read-only", "--cap-drop=ALL",
+        "--security-opt=no-new-privileges", "--network=none", "--cpus=1",
+        "--memory=512m", "--memory-swap=512m", "--pids-limit=128",
+        "--tmpfs", "/workspace:rw,exec,nosuid,nodev,size=256m,uid=1000,gid=1000,mode=0700",
+        "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m,mode=1777", SANDBOX_IMAGE]);
+      if (options.archive) await transferArchive(sandbox.name, options.archive, "restore");
+      else await sandbox.request({ operation: "seed", files });
+      return sandbox;
+    } catch (error) {
+      try { await sandbox.dispose(); } catch (cleanupError) {
+        throw new AggregateError([error, cleanupError], `Sandbox setup and cleanup failed; inspect ${sandbox.name}.`);
+      }
+      throw error;
+    }
+  }
+
+  static async removeSessionContainer(sessionId: string) {
+    if (!/^[0-9a-f-]{36}$/.test(sessionId)) throw new Error("Invalid sandbox session ID.");
+    const name = `zuse-session-${sessionId}`;
+    let owner: string;
+    try { owner = await dockerCommand(["inspect", "--format", '{{ index .Config.Labels "zuse.session" }}', name]); }
+    catch (error) {
+      if (error instanceof Error && /no such (object|container)/i.test(error.message)) return;
+      throw error;
+    }
+    if (owner.trim() !== sessionId) throw new Error("Refusing to remove a container without the expected session label.");
+    await dockerCommand(["rm", "-f", "--volumes", name]);
+  }
+
+  async checkpoint(file: string) {
+    if (this.closed || this.poisoned || this.active) throw new Error("Sandbox must be healthy and idle before checkpointing.");
+    this.active = true;
+    try {
+      await this.killTools();
+      await transferArchive(this.name, file, "save");
+    } finally {
+      try { await this.killTools(); }
+      catch (error) { this.poisoned = true; throw error; }
+      finally { this.active = false; }
+    }
+  }
+
+  private killTools() {
+    return dockerCommand(["exec", "--user", "1000:1000", this.name, "node", "/opt/zuse-tools/cleanup.ts"], { timeoutMs: 10000 });
+  }
+
+  private async request(payload: object, signal?: AbortSignal, onUpdate?: ToolUpdate): Promise<ToolResult> {
+    if (this.closed || this.poisoned) throw new Error("Sandbox is unavailable; create a new session.");
+    if (this.active) throw new Error("A sandbox tool is already executing.");
+    if (signal?.aborted) throw new Error("Sandbox tool cancelled.");
+    this.active = true;
+    const transport = new AbortController();
+    let stopReason: string | undefined;
+    let cleanup: Promise<unknown> | undefined;
+    const stop = (reason: string) => {
+      stopReason ??= reason;
+      cleanup ??= this.killTools().catch(async (error) => {
+        this.poisoned = true;
+        await dockerCommand(["kill", this.name]);
+        throw error;
+      }).finally(() => transport.abort());
+      // Awaited in finally; attach a handler immediately to prevent unhandled rejection.
+      void cleanup.catch(() => {});
+    };
+    const abort = () => stop("Sandbox tool cancelled.");
+    signal?.addEventListener("abort", abort, { once: true });
+    const timer = setTimeout(() => stop("Sandbox tool timed out."), this.toolTimeoutMs);
+    let pending = "";
+    let result: ToolResult | undefined;
+    let remoteError: string | undefined;
+    try {
+      await dockerCommand(["exec", "-i", "--user", "1000:1000", "--workdir", "/workspace",
+        this.name, "node", "/opt/zuse-tools/executor.ts"], {
+        input: JSON.stringify(payload), signal: transport.signal, timeoutMs: this.toolTimeoutMs + 15000,
+        onStdout: (chunk) => {
+          pending += chunk;
+          let newline: number;
+          while ((newline = pending.indexOf("\n")) !== -1) {
+            const line = pending.slice(0, newline);
+            pending = pending.slice(newline + 1);
+            const event = JSON.parse(line) as { type: string; result?: ToolResult; message?: string };
+            if (event.type === "update" && event.result) onUpdate?.(event.result);
+            else if (event.type === "result" && event.result) result = event.result;
+            else if (event.type === "error") remoteError = event.message;
+            else throw new Error("Invalid sandbox protocol event.");
+          }
+        },
+      });
+      if (stopReason) throw new Error(stopReason);
+      if (pending.trim() || !result) throw new Error(remoteError ?? "Sandbox returned no complete result.");
+      return result;
+    } catch (error) {
+      throw new Error(stopReason ?? remoteError ?? (error instanceof Error ? error.message : "Sandbox execution failed."));
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      try {
+        // No background commands survive a tool boundary, including detached children.
+        await (cleanup ?? this.killTools());
+      } catch (error) {
+        this.poisoned = true;
+        // Fail closed: never allow a new command after unconfirmed cleanup.
+        try { await dockerCommand(["kill", this.name]); } catch { /* disposal retries removal */ }
+        throw new Error(`Sandbox process cleanup failed; session disabled: ${error instanceof Error ? error.message : "unknown error"}`);
+      } finally { this.active = false; }
+    }
+  }
+
+  execute(name: string, args: unknown, signal?: AbortSignal, onUpdate?: ToolUpdate) {
+    if (!this.toolDefinitions().some((tool) => tool.name === name)) throw new Error("Unknown sandbox tool.");
+    return this.request({ id: randomUUID(), name, args }, signal, onUpdate);
+  }
+
+  toolDefinitions(): ToolDefinition[] {
+    return tools.map((factory): ToolDefinition => {
+      const definition = factory("/workspace");
+      return { name: definition.name, label: definition.label, description: definition.description,
+        parameters: definition.parameters, promptSnippet: definition.promptSnippet,
+        promptGuidelines: definition.promptGuidelines, executionMode: "sequential",
+        execute: (id, args, signal, onUpdate) => this.request({ id, name: definition.name, args }, signal, onUpdate) };
+    });
+  }
+
+  async dispose() {
+    if (this.closed) return;
+    try { await dockerCommand(["rm", "-f", "--volumes", this.name]); }
+    catch (error) {
+      if (!(error instanceof Error) || !/No such container/i.test(error.message)) throw error;
+    }
+    this.closed = true;
+  }
+}
