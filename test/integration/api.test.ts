@@ -1,0 +1,162 @@
+// Tests real PostgreSQL, S3 storage, HTTP ownership/validation and Docker-backed agent runs without using paid model tokens.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer, type ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { DeleteBucketCommand, ListObjectsV2Command } from "@aws-sdk/client-s3";
+import { createApp } from "../../src/api/app.js";
+import { SessionService } from "../../src/api/service.js";
+import { database, migrate } from "../../src/db/database.js";
+import { Repository } from "../../src/db/repository.js";
+import { ObjectStorage } from "../../src/storage/s3.js";
+import { PostgresSessionStore } from "../../src/sessions/postgres-store.js";
+import type { AgentConfig } from "../../src/config.js";
+
+function reply(res: ServerResponse, tool?: { name: string; args: object }, text = "Task complete.") {
+  const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: `call-${randomUUID()}`, type: "function",
+    function: { name: tool.name, arguments: JSON.stringify(tool.args) } }] } : { role: "assistant", content: text };
+  res.writeHead(200, { "content-type": "text/event-stream" });
+  res.end(`data: ${JSON.stringify({ id: "test-reply", model: "test", choices: [{ index: 0, delta,
+    finish_reason: tool ? "tool_calls" : "stop" }] })}\n\ndata: [DONE]\n\n`);
+}
+
+test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores without local authoritative files", { timeout: 180000 }, async () => {
+  const url = new URL(process.env.ZUSE_TEST_DATABASE_URL ?? "postgresql://zuse:zuse-local-development@127.0.0.1:54329/zuse");
+  const endpoint = new URL(process.env.ZUSE_TEST_S3_ENDPOINT ?? "http://127.0.0.1:9000");
+  assert.ok(["localhost", "127.0.0.1"].includes(url.hostname) && ["localhost", "127.0.0.1"].includes(endpoint.hostname), "Integration tests only mutate local development infrastructure.");
+  const schema = `test_${randomUUID().replaceAll("-", "")}`;
+  const admin = database(url.href);
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  url.searchParams.set("options", `-c search_path=${schema}`);
+  const pool = database(url.href);
+  const root = await mkdtemp(join(tmpdir(), "zuse-api-test-"));
+  const bucket = `zuse-test-${randomUUID()}`;
+  const options = { endpoint: endpoint.href, bucket, region: "us-east-1", accessKeyId: "zuse-local", secretAccessKey: "zuse-local-development", forcePathStyle: true };
+  const objects = new ObjectStorage(options);
+  const repository = new Repository(pool);
+  const owner = randomUUID(), other = randomUUID();
+  const token = "a".repeat(48), otherToken = "b".repeat(48);
+  const headers = { authorization: `Bearer ${token}` };
+  const otherHeaders = { authorization: `Bearer ${otherToken}` };
+  const responses: Array<(response: ServerResponse) => void> = [];
+  const requests: string[] = [];
+  const modelServer = createServer(async (req, res) => {
+    let body = ""; for await (const data of req) body += String(data); requests.push(body);
+    const respond = responses.shift();
+    if (respond) respond(res); else { res.writeHead(500); res.end("Unexpected model request."); }
+  });
+  modelServer.listen(0, "127.0.0.1"); await once(modelServer, "listening");
+  const address = modelServer.address(); assert.ok(address && typeof address !== "string");
+  const config: AgentConfig = { apiKey: "test-model-key-not-saved", model: "test", baseUrl: `http://127.0.0.1:${address.port}/v1`, contextWindow: 32768, maxTokens: 4096, timeoutMs: 30000 };
+  const workspace = join(root, "fixture"); await mkdir(workspace); await writeFile(join(workspace, "original.txt"), "host stays unchanged");
+  const identities = new Map([[token, owner], [otherToken, other]]);
+  let service = new SessionService(repository, objects, config, new Map([["fixture", workspace]]));
+  let app = createApp(service, identities);
+  const sessionIds: string[] = [];
+  try {
+    await migrate(pool); await migrate(pool); await objects.initialize();
+    assert.equal((await pool.query("SELECT count(*) FROM schema_migrations")).rows[0].count, "1");
+    await repository.user(owner); await repository.user(other);
+    assert.equal((await app.inject({ url: "/sessions" })).statusCode, 401);
+    assert.equal((await app.inject({ url: "/readyz" })).statusCode, 200);
+    assert.equal((await app.inject({ method: "POST", url: "/sessions", headers, payload: { workspace: "../../secrets" } })).statusCode, 400);
+    assert.equal((await app.inject({ method: "POST", url: "/sessions", headers, payload: { workspace: "fixture", owner_id: other } })).statusCode, 400);
+    const created = await app.inject({ method: "POST", url: "/sessions", headers, payload: { workspace: "fixture", title: "API test" } });
+    assert.equal(created.statusCode, 201, created.body);
+    const id = created.json().id as string; sessionIds.push(id);
+    assert.ok(created.json().checkpoint_id);
+    assert.equal((await app.inject({ url: "/sessions/not-a-uuid", headers })).statusCode, 400);
+    assert.equal((await app.inject({ url: `/sessions/${id}`, headers: otherHeaders })).statusCode, 404);
+    assert.equal((await app.inject({ url: `/sessions/${id}/history`, headers: otherHeaders })).statusCode, 404);
+    assert.equal((await app.inject({ url: "/sessions", headers: otherHeaders })).json().length, 0);
+    assert.equal((await app.inject({ method: "POST", url: `/sessions/${id}/runs`, headers, payload: { instruction: "   " } })).statusCode, 400);
+    responses.push((res) => reply(res, { name: "write", args: { path: "remember.txt", content: "orchid-api-93" } }), (res) => reply(res));
+    const concurrent = await Promise.all([1, 2].map(() => app.inject({ method: "POST", url: `/sessions/${id}/runs`, headers, payload: { instruction: "Remember orchid-api-93 in a file." } })));
+    assert.deepEqual(concurrent.map((response) => response.statusCode).sort(), [202, 409], concurrent.map((response) => response.body).join("\n"));
+    const run = concurrent.find((response) => response.statusCode === 202)!.json().run_id as string;
+    await service.waitForRuns();
+    const result = await app.inject({ url: `/runs/${run}`, headers });
+    assert.equal(result.json().status, "completed", result.body);
+    assert.equal((await app.inject({ url: `/runs/${run}`, headers: otherHeaders })).statusCode, 404);
+    assert.equal((await app.inject({ method: "POST", url: `/runs/${run}/cancel`, headers: otherHeaders })).statusCode, 404);
+    const events = (await app.inject({ url: `/runs/${run}/events`, headers })).json() as Array<{ sequence: string; type: string }>;
+    assert.ok(events.some((event) => event.type === "tool.completed"));
+    assert.ok(events.every((event, index) => index === 0 || BigInt(event.sequence) > BigInt(events[index - 1]!.sequence)));
+    assert.ok(!JSON.stringify((await app.inject({ url: `/sessions/${id}/history`, headers })).json()).includes(config.apiKey));
+    // New API/service instances reconstruct the runtime exclusively from PostgreSQL and S3.
+    await app.close();
+    service = new SessionService(repository, objects, config, new Map([["fixture", workspace]])); app = createApp(service, identities);
+    responses.push((res) => reply(res, { name: "read", args: { path: "remember.txt" } }), (res) => reply(res));
+    const followup = await app.inject({ method: "POST", url: `/sessions/${id}/runs`, headers, payload: { instruction: "Read the value saved in the previous message." } });
+    assert.equal(followup.statusCode, 202, followup.body);
+    await service.waitForRuns();
+    assert.ok(requests[2]?.includes("Remember orchid-api-93 in a file."));
+    const followupEvents = (await app.inject({ url: `/runs/${followup.json().run_id}/events`, headers })).body;
+    assert.match(followupEvents, /orchid-api-93/);
+    assert.equal(await readFile(join(workspace, "original.txt"), "utf8"), "host stays unchanged");
+    // Verify database and advisory-lock protection independently of HTTP checks.
+    const held = await PostgresSessionStore.open(repository, objects, id, owner);
+    await assert.rejects(PostgresSessionStore.open(repository, objects, id, owner), /already in use/);
+    await held.close();
+    const first = randomUUID(), second = randomUUID();
+    await pool.query("INSERT INTO runs(id,session_id,instruction,status) VALUES($1,$2,'first','queued')", [first, id]);
+    await assert.rejects(pool.query("INSERT INTO runs(id,session_id,instruction,status) VALUES($1,$2,'second','running')", [second, id]), (error: unknown) => (error as { code: string }).code === "23505");
+    await pool.query("UPDATE runs SET status='cancelled',ended_at=now() WHERE id=$1", [first]);
+    const interrupted = randomUUID();
+    await pool.query("INSERT INTO runs(id,session_id,instruction,status) VALUES($1,$2,'interrupted instruction','queued')", [interrupted, id]);
+    const beforeRecovery = requests.length;
+    await new SessionService(repository, objects, config, new Map([["fixture", workspace]])).recover();
+    assert.equal((await repository.run(interrupted, owner)).status, "failed");
+    assert.equal(requests.length, beforeRecovery, "startup recovery must not call the model");
+    // A failed object upload must not advance the durable checkpoint reference.
+    class FailingStorage extends ObjectStorage { override async putText() { throw new Error("simulated S3 outage"); } }
+    const failingObjects = new FailingStorage(options);
+    const broken = await PostgresSessionStore.open(repository, failingObjects, id, owner);
+    const checkpoint = broken.state.checkpoint!.id;
+    await assert.rejects(broken.commit("new history", "failure", (path) => writeFile(path, "partial archive")), /simulated S3 outage/);
+    assert.equal((await repository.session(id, owner)).checkpoint_id, checkpoint);
+    await broken.close(); failingObjects.close();
+    const disconnected = await PostgresSessionStore.open(repository, objects, id, owner);
+    await assert.rejects(disconnected.client.query("SELECT pg_terminate_backend(pg_backend_pid())"));
+    await assert.rejects(disconnected.save());
+    await disconnected.close();
+    // Cancellation issued to another API instance reaches the runner through PostgreSQL.
+    responses.push((res) => reply(res, { name: "bash", args: { command: "echo cancellation-ready; sleep 30" } }));
+    const pending = await app.inject({ method: "POST", url: `/sessions/${id}/runs`, headers, payload: { instruction: "Run the waiting command." } });
+    assert.equal(pending.statusCode, 202, pending.body);
+    const pendingId = pending.json().run_id as string;
+    const deadline = Date.now() + 15000;
+    let ready = false;
+    while (!ready && Date.now() < deadline) {
+      ready = (await app.inject({ url: `/runs/${pendingId}/events`, headers })).body.includes("cancellation-ready");
+      if (!ready) await delay(50);
+    }
+    assert.ok(ready, "waiting tool never started");
+    assert.equal((await app.inject({ method: "DELETE", url: `/sessions/${id}`, headers })).statusCode, 409);
+    const secondApi = createApp(new SessionService(repository, objects, config, new Map([["fixture", workspace]])), identities);
+    try { assert.equal((await secondApi.inject({ method: "POST", url: `/runs/${pendingId}/cancel`, headers })).statusCode, 202); }
+    finally { await secondApi.close(); }
+    await service.waitForRuns();
+    assert.equal((await app.inject({ url: `/runs/${pendingId}`, headers })).json().status, "cancelled");
+    const renamed = await app.inject({ method: "PATCH", url: `/sessions/${id}`, headers, payload: { title: "Renamed" } });
+    assert.equal(renamed.json().title, "Renamed");
+    assert.equal((await app.inject({ method: "DELETE", url: `/sessions/${id}`, headers: otherHeaders })).statusCode, 404);
+    const deleted = await app.inject({ method: "DELETE", url: `/sessions/${id}`, headers });
+    assert.equal(deleted.statusCode, 204, deleted.body);
+    assert.equal((await app.inject({ method: "DELETE", url: `/sessions/${id}`, headers })).statusCode, 204);
+    assert.equal((await app.inject({ url: `/sessions/${id}`, headers })).statusCode, 404);
+    assert.equal((await objects.client.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: `sessions/${id}/` }))).KeyCount, 0);
+  } finally {
+    await app.close();
+    for (const id of sessionIds) await objects.removeSession(id);
+    await objects.client.send(new DeleteBucketCommand({ Bucket: bucket })).catch(() => {}); objects.close();
+    const stopped = new Promise<void>((accept) => modelServer.close(() => accept())); modelServer.closeAllConnections(); await stopped;
+    await pool.end(); await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.end();
+    await rm(root, { recursive: true, force: true });
+  }
+});
