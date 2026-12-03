@@ -1,0 +1,167 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer, type ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+import { createMinimalAgent } from "../src/agent.js";
+import { loadConfig, type AgentConfig } from "../src/config.js";
+import type { AgentEvent } from "../src/events.js";
+
+interface RequestBody { messages: Array<{ role: string; content?: unknown; tool_call_id?: string }> }
+
+function respond(response: ServerResponse, text: string) {
+  response.writeHead(200, { "content-type": "text/event-stream" });
+  response.end(`data: ${JSON.stringify({
+    id: "reply", object: "chat.completion.chunk", created: 1, model: "fixture-model",
+    choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: "stop" }],
+  })}\n\ndata: [DONE]\n\n`);
+}
+
+function callTool(response: ServerResponse, name: string, args: object) {
+  response.writeHead(200, { "content-type": "text/event-stream" });
+  response.end(`data: ${JSON.stringify({
+    id: "reply", object: "chat.completion.chunk", created: 1, model: "fixture-model",
+    choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{
+      index: 0, id: `call-${name}`, type: "function", function: { name, arguments: JSON.stringify(args) },
+    }] }, finish_reason: "tool_calls" }],
+  })}\n\ndata: [DONE]\n\n`);
+}
+
+async function harness(reply: (body: RequestBody, response: ServerResponse) => void, timeoutMs = 10000) {
+  const workspace = await mkdtemp(join(tmpdir(), "zuse-phase1-"));
+  await cp(resolve("examples/fixture"), workspace, { recursive: true });
+  const requests: RequestBody[] = [];
+  let handlerError: unknown;
+  const server = createServer(async (request, response) => {
+    try {
+      let data = "";
+      for await (const chunk of request) data += String(chunk);
+      const body = JSON.parse(data) as RequestBody;
+      requests.push(body);
+      reply(body, response);
+    } catch (error) {
+      handlerError = error;
+      response.writeHead(500).end();
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const config: AgentConfig = {
+    apiKey: "test-secret-not-a-provider-key", baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    model: "fixture-model", contextWindow: 32768, maxTokens: 4096, timeoutMs,
+  };
+  const agent = await createMinimalAgent(config, workspace);
+  return { agent, workspace, requests, config, async close() {
+    agent.dispose();
+    const closed = new Promise<void>((accept, reject) => server.close((error) => error ? reject(error) : accept()));
+    server.closeAllConnections();
+    await closed;
+    await rm(workspace, { recursive: true, force: true });
+    if (handlerError) throw handlerError;
+  } };
+}
+
+test("real Pi loop reads, edits, runs a check, and keeps follow-up context", { timeout: 30000 }, async () => {
+  let step = 0;
+  const h = await harness((_body, response) => {
+    switch (step++) {
+      case 0: callTool(response, "read", { path: "sum.mjs" }); break;
+      case 1: callTool(response, "edit", { path: "sum.mjs", oldText: "return a - b;", newText: "return a + b;" }); break;
+      // Node's parent test-runner marker must not make the nested check silently skip.
+      case 2: callTool(response, "bash", { command: "env -u NODE_TEST_CONTEXT node --test --test-reporter=tap sum.test.mjs", timeout: 10 }); break;
+      default: respond(response, "The fixture check passed.");
+    }
+  });
+  const events: AgentEvent[] = [];
+  try {
+    const status = await h.agent.prompt("Fix sum and check it.", (event) => events.push(event));
+    assert.equal(status, "completed", JSON.stringify(events));
+    assert.match(await readFile(join(h.workspace, "sum.mjs"), "utf8"), /return a \+ b/);
+    const completed = events.filter((event) => event.type === "tool.completed");
+    assert.deepEqual(completed.map((event) => event.name), ["read", "edit", "bash"]);
+    assert.ok(completed.every((event) => !event.isError));
+    assert.ok(completed.some((event) => event.name === "bash" && /pass 1/.test(event.text)), JSON.stringify(completed));
+    assert.ok(events.some((event) => event.type === "assistant.delta"));
+    assert.equal(await h.agent.prompt("What did you change?", () => {}), "completed");
+    const last = h.requests.at(-1)!;
+    assert.ok(last.messages.some((message) => message.role === "tool"));
+    assert.ok(JSON.stringify(last.messages).includes("Fix sum and check it."));
+  } finally { await h.close(); }
+});
+
+test("provider errors become failed runs and redact the key", { timeout: 15000 }, async () => {
+  const h = await harness((_body, response) => {
+    response.writeHead(401, { "content-type": "application/json" });
+    response.end(JSON.stringify({ error: { message: "Rejected test-secret-not-a-provider-key" } }));
+  });
+  const events: AgentEvent[] = [];
+  try {
+    assert.equal(await h.agent.prompt("Hello", (event) => events.push(event)), "failed");
+    assert.equal(h.requests.length, 1);
+    assert.ok(!JSON.stringify(events).includes(h.config.apiKey));
+    assert.equal(events.at(-1)?.type, "run.finished");
+  } finally { await h.close(); }
+});
+
+test("cancellation interrupts an active request and rejects overlapping instructions", { timeout: 15000 }, async () => {
+  let started!: () => void;
+  const requestStarted = new Promise<void>((accept) => { started = accept; });
+  const h = await harness(() => { started(); });
+  const controller = new AbortController();
+  const events: AgentEvent[] = [];
+  try {
+    const pending = h.agent.prompt("Wait", (event) => events.push(event), controller.signal);
+    await Promise.race([requestStarted, pending.then(() => { throw new Error("Run ended before reaching the test endpoint."); })]);
+    await assert.rejects(h.agent.prompt("Overlap", () => {}), /already active/);
+    controller.abort();
+    assert.equal(await pending, "cancelled");
+    assert.equal(events.filter((event) => event.type === "run.finished").length, 1);
+  } finally { await h.close(); }
+});
+
+test("deadline interrupts a stalled request", { timeout: 15000 }, async () => {
+  const h = await harness(() => {}, 1000);
+  try {
+    assert.equal(await h.agent.prompt("Wait", () => {}), "timed_out");
+    assert.equal(h.requests.length, 1);
+  }
+  finally { await h.close(); }
+});
+
+test("cancellation propagates to a running Bash tool", { timeout: 15000 }, async () => {
+  const h = await harness((_body, response) => callTool(response, "bash", { command: "sleep 30", timeout: 40 }));
+  const controller = new AbortController();
+  const events: AgentEvent[] = [];
+  let cancelTimer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const status = await h.agent.prompt("Run the command", (event) => {
+      events.push(event);
+      if (event.type === "tool.started") cancelTimer = setTimeout(() => controller.abort(), 200);
+    }, controller.signal);
+    assert.equal(status, "cancelled");
+    assert.ok(events.some((event) => event.type === "tool.completed" && event.name === "bash" && event.isError));
+    assert.equal(h.requests.length, 1);
+  } finally {
+    clearTimeout(cancelTimer);
+    await h.close();
+  }
+});
+
+test("pre-cancelled instructions never reach the model", { timeout: 15000 }, async () => {
+  const h = await harness((_body, response) => respond(response, "Should not execute"));
+  try {
+    assert.equal(await h.agent.prompt("Skip", () => {}, AbortSignal.abort()), "cancelled");
+    assert.equal(h.requests.length, 0);
+  } finally { await h.close(); }
+});
+
+test("configuration rejects missing credentials and invalid limits without exposing secrets", () => {
+  assert.throws(() => loadConfig({}), /ZUSE_API_KEY/);
+  assert.throws(() => loadConfig({ ZUSE_API_KEY: "secret" }), /ZUSE_MODEL/);
+  assert.throws(() => loadConfig({ ZUSE_API_KEY: "secret", ZUSE_MODEL: "model", ZUSE_RUN_TIMEOUT_MS: "0" }), /positive integer/);
+  assert.throws(() => loadConfig({ ZUSE_API_KEY: "secret", ZUSE_MODEL: "model", ZUSE_BASE_URL: "http://public.example/v1" }), /HTTPS/);
+});
