@@ -1,0 +1,140 @@
+// Tests real Docker tools, workspace isolation, resource limits, process cleanup and the external Pi agent.
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer, type ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { createMinimalAgent } from "../../src/agent.js";
+import { DockerSandbox } from "../../src/sandbox/docker.js";
+import { dockerCommand } from "../../src/sandbox/process.js";
+import type { AgentEvent } from "../../src/events.js";
+
+const text = (result: Awaited<ReturnType<DockerSandbox["execute"]>>) => result.content
+  .flatMap((part) => part.type === "text" ? [part.text] : []).join("\n");
+
+async function fixture() {
+  const directory = await mkdtemp(join(tmpdir(), "zuse-docker-test-"));
+  await writeFile(join(directory, "sum.mjs"), "export const sum = (a, b) => a - b;\n");
+  await writeFile(join(directory, "sum.test.mjs"), "import assert from 'node:assert/strict'; import {sum} from './sum.mjs'; assert.equal(sum(2,3),5); console.log('fixture passed');\n");
+  await writeFile(join(directory, ".env"), "ZUSE_API_KEY=must-not-be-imported");
+  return directory;
+}
+
+test("Pi tools act on independent Docker copies with resource and credential boundaries", { timeout: 90000 }, async () => {
+  const directory = await fixture();
+  const sandboxes: DockerSandbox[] = [];
+  try {
+    const first = await DockerSandbox.create(directory); sandboxes.push(first);
+    const second = await DockerSandbox.create(directory); sandboxes.push(second);
+    const info = JSON.parse(await dockerCommand(["inspect", first.name]))[0];
+    assert.equal(info.Config.User, "1000:1000");
+    assert.equal(info.HostConfig.ReadonlyRootfs, true);
+    assert.equal(info.HostConfig.NetworkMode, "none");
+    assert.equal(info.HostConfig.Memory, 512 * 1024 * 1024);
+    assert.equal(info.HostConfig.MemorySwap, 512 * 1024 * 1024);
+    assert.equal(info.HostConfig.NanoCpus, 1e9);
+    assert.equal(info.HostConfig.PidsLimit, 128);
+    assert.deepEqual(info.HostConfig.CapDrop, ["ALL"]);
+    assert.ok(!info.Config.Env.some((value: string) => /API_KEY|TOKEN/.test(value)));
+    assert.ok(!info.Mounts.some((mount: { Type: string }) => mount.Type === "bind"));
+    assert.match(text(await first.execute("read", { path: "sum.mjs" })), /a - b/);
+    await first.execute("edit", { path: "sum.mjs", edits: [{ oldText: "a - b", newText: "a + b" }] });
+    await first.execute("write", { path: "new.txt", content: "sandbox-only" });
+    assert.match(text(await first.execute("grep", { pattern: "sandbox-only", path: "/workspace" })), /new.txt/);
+    assert.match(text(await first.execute("find", { pattern: "*.mjs" })), /sum.mjs/);
+    assert.match(text(await first.execute("ls", {})), /new.txt/);
+    assert.match(text(await first.execute("bash", { command: "node sum.test.mjs" })), /fixture passed/);
+    const [changed, original] = await Promise.all([
+      first.execute("read", { path: "sum.mjs" }), second.execute("read", { path: "sum.mjs" }),
+    ]);
+    assert.match(text(changed), /a \+ b/);
+    assert.match(text(original), /a - b/);
+    assert.match(await readFile(join(directory, "sum.mjs"), "utf8"), /a - b/);
+    assert.match(text(await first.execute("bash", { command: "test ! -f .env && test ! -S /var/run/docker.sock && test -z \"$ZUSE_API_KEY\" && echo isolated" })), /isolated/);
+    assert.match(text(await first.execute("bash", { command: "touch /opt/host-write" })), /Read-only file system|Permission denied/);
+    assert.match(text(await first.execute("bash", {
+      command: "dd if=/dev/zero of=/workspace/limit.bin bs=1M count=270 status=none; code=$?; rm -f /workspace/limit.bin; exit $code",
+    })), /No space left on device/);
+    const names = sandboxes.map((sandbox) => sandbox.name);
+    await Promise.all(sandboxes.map((sandbox) => sandbox.dispose()));
+    for (const name of names) await assert.rejects(dockerCommand(["inspect", name]), /no such/i);
+    await assert.rejects(first.execute("read", { path: join(directory, "sum.mjs") }), /unavailable/);
+  } finally {
+    await Promise.all(sandboxes.map((sandbox) => sandbox.dispose()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("cancellation and tool deadlines kill commands and leave the workspace usable", { timeout: 60000 }, async () => {
+  const directory = await fixture();
+  let sandbox: DockerSandbox | undefined;
+  try {
+    sandbox = await DockerSandbox.create(directory, { toolTimeoutMs: 5000 });
+    const controller = new AbortController();
+    let sawReady = false;
+    await assert.rejects(sandbox.execute("bash", {
+      command: "echo ready; (sleep 1; echo leaked > /workspace/leaked.txt) >/dev/null 2>&1 & sleep 30",
+    }, controller.signal, (partial) => {
+      if (text(partial).includes("ready")) { sawReady = true; controller.abort(); }
+    }), /cancelled/);
+    assert.ok(sawReady);
+    await assert.rejects(sandbox.execute("bash", { command: "sleep 30" }), /timed out/);
+    assert.match(text(await sandbox.execute("bash", { command: "test ! -f leaked.txt && echo clean" })), /clean/);
+    // Detached children from successful commands must not persist either.
+    await sandbox.execute("bash", { command: "(sleep 1; echo leaked > /workspace/leaked.txt) >/dev/null 2>&1 & echo background-started" });
+    assert.match(text(await sandbox.execute("bash", { command: "sleep 1.2; test ! -f leaked.txt && echo clean" })), /clean/);
+  } finally {
+    await sandbox?.dispose();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("real Pi agent outside Docker fixes and checks code inside Docker", { timeout: 60000 }, async () => {
+  const directory = await fixture();
+  let sandbox: DockerSandbox | undefined;
+  let agent: Awaited<ReturnType<typeof createMinimalAgent>> | undefined;
+  let step = 0;
+  const response = (res: ServerResponse, tool?: { name: string; args: object }) => {
+    const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: `tool-${step}`,
+      type: "function", function: { name: tool.name, arguments: JSON.stringify(tool.args) } }] }
+      : { role: "assistant", content: "Checked the fix." };
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.end(`data: ${JSON.stringify({ id: "reply", model: "test", choices: [{ index: 0, delta,
+      finish_reason: tool ? "tool_calls" : "stop" }] })}\n\ndata: [DONE]\n\n`);
+  };
+  const server = createServer(async (req, res) => {
+    for await (const _chunk of req) { /* consume request */ }
+    switch (step++) {
+      case 0: response(res, { name: "read", args: { path: "/workspace/sum.mjs" } }); break;
+      case 1: response(res, { name: "edit", args: { path: "/workspace/sum.mjs", edits: [{ oldText: "a - b", newText: "a + b" }] } }); break;
+      case 2: response(res, { name: "bash", args: { command: "node sum.test.mjs" } }); break;
+      default: response(res);
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const address = server.address(); assert.ok(address && typeof address !== "string");
+    sandbox = await DockerSandbox.create(directory);
+    agent = await createMinimalAgent({ apiKey: "model-secret-stays-outside", model: "test",
+      baseUrl: `http://127.0.0.1:${address.port}/v1`, contextWindow: 32768, maxTokens: 4096, timeoutMs: 30000,
+    }, directory, { tools: sandbox.toolDefinitions(), toolWorkspace: "/workspace" });
+    const events: AgentEvent[] = [];
+    assert.equal(await agent.prompt("Fix sum, run the test", (event) => events.push(event)), "completed");
+    const finished = events.filter((event) => event.type === "tool.completed");
+    assert.deepEqual(finished.map((event) => event.name), ["read", "edit", "bash"]);
+    assert.ok(finished.every((event) => !event.isError), JSON.stringify(finished));
+    assert.ok(finished.some((event) => event.text.includes("fixture passed")));
+    assert.match(await readFile(join(directory, "sum.mjs"), "utf8"), /a - b/);
+    assert.match(text(await sandbox.execute("read", { path: "sum.mjs" })), /a \+ b/);
+  } finally {
+    agent?.dispose();
+    await sandbox?.dispose();
+    const closed = new Promise<void>((accept, reject) => server.close((error) => error ? reject(error) : accept()));
+    server.closeAllConnections();
+    await closed;
+    await rm(directory, { recursive: true, force: true });
+  }
+});
