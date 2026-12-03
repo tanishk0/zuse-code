@@ -1,0 +1,7 @@
+# Sends only the sandbox build recipe, dependencies and tool entrypoints to Docker.
+*
+!Dockerfile
+!package.json
+!package-lock.json
+!executor.ts
+!cleanup.ts
