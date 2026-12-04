@@ -18,8 +18,12 @@ function positiveInteger(value: string | undefined, fallback: number, name: stri
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AgentConfig {
   const apiKey = env.ZUSE_API_KEY?.trim();
-  const model = env.ZUSE_MODEL?.trim();
   if (!apiKey) throw new Error("Set ZUSE_API_KEY in .env or your environment.");
+  return { ...loadModelSettings(env), apiKey };
+}
+
+export function loadModelSettings(env: NodeJS.ProcessEnv = process.env): Omit<AgentConfig, "apiKey"> {
+  const model = env.ZUSE_MODEL?.trim();
   if (!model) throw new Error("Set ZUSE_MODEL to a tool-capable model ID supported by your endpoint.");
   const endpoint = new URL(env.ZUSE_BASE_URL ?? "https://integrate.api.nvidia.com/v1");
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname);
@@ -31,7 +35,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AgentConfig {
   const maxTokens = positiveInteger(env.ZUSE_MAX_OUTPUT_TOKENS, 4096, "ZUSE_MAX_OUTPUT_TOKENS");
   if (maxTokens >= contextWindow) throw new Error("Output token limit must be smaller than the context window.");
   return {
-    apiKey, model, baseUrl: endpoint.href.replace(/\/$/, ""), contextWindow, maxTokens,
+    model, baseUrl: endpoint.href.replace(/\/$/, ""), contextWindow, maxTokens,
     timeoutMs: positiveInteger(env.ZUSE_RUN_TIMEOUT_MS, 120000, "ZUSE_RUN_TIMEOUT_MS"),
   };
 }

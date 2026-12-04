@@ -85,6 +85,8 @@ async function main() {
         await repository.user(owner);
         const id = values.session ?? (await repository.create(owner, `cli:${values.workspace}`, "CLI session", config)).id;
         postgresStore = await PostgresSessionStore.open(repository, objects, id, owner);
+        const pending = (await postgresStore.client.query("SELECT status,lease_token FROM runs WHERE session_id=$1 AND status IN ('queued','running') LIMIT 1", [id])).rows[0];
+        if (pending && (pending.status === "queued" || pending.lease_token)) throw new Error("This session has worker-managed work. Use the API to inspect/cancel it or wait for worker recovery before opening it in the CLI.");
       }
       const options = { root: values["sessions-dir"],
         ...(postgresStore ? { store: postgresStore } : {}),

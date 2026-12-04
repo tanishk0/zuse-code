@@ -1,6 +1,9 @@
 <!-- Documents the PostgreSQL/S3 architecture, API workflow, infrastructure setup and explicit Phase 4 boundaries. -->
 # Phase 4: API and deployable persistence
 
+The storage/API design below remains in use. Phase 5 supersedes its in-process
+execution section with a separate Redis/BullMQ worker; see [current worker setup](phase-5.md).
+
 PostgreSQL now owns session/run metadata, checkpoint references and activity events.
 S3-compatible object storage owns workspace archives and native Pi history. Docker
 containers and local archive caches can disappear without becoming the source of
@@ -68,9 +71,8 @@ History includes user-facing text and tool activity; thinking blocks are exclude
 | `GET /runs/:id/events?after=<sequence>` | Ordered persisted activity as paginated JSON; SSE is deferred |
 | `DELETE /sessions/:id` | Soft-delete inactive metadata and delete its S3 objects; repeatable |
 
-Deletion returns 409 while execution holds the session; cancel first and wait for
-cleanup. A just-completed run can also briefly hold its lock while checkpointing
-and removing its container, so a follow-up may need retrying a 409. Old metadata
+Deletion returns 409 while work is queued or execution holds the session; cancel
+first and wait for cleanup. Phase 5 publishes terminal state after cleanup. Old metadata
 remains soft-deleted for future cleanup; deleted sessions cannot be read or run.
 
 ## Persistence and execution guarantees
@@ -100,22 +102,17 @@ npm run dev -- --list
 npm run dev -- --session <database-session-id>
 ```
 
-## What is not implemented yet
+## Background execution
 
-**There is no Redis/BullMQ job queue yet.** The API schedules a tracked in-process
-promise after persisting a queued run and returns HTTP 202. Client disconnection
-does not cancel that promise, but API process death stops execution. On startup,
-unlocked interrupted runs are marked failed and orphan containers are removed;
-commands are never replayed automatically. Phase 5 adds durable job delivery,
-leases, duplicate-delivery handling and stronger worker fencing.
+Phase 5 implements Redis/BullMQ delivery through a transactional outbox. HTTP 202
+means the instruction is durably recorded; a separate worker executes it. API
+shutdown does not cancel queued or running work. Execution leases and attempt
+tokens guard tool admission, checkpoints and final state. See [Phase 5](phase-5.md)
+for operation, cancellation, deadlines and interrupted-worker recovery.
 
-The API currently admits up to four run submissions/executions at once in one
-process to leave database pool capacity for requests, events and cancellation.
-This is a process bound, not the weekly/hourly usage-quota system of Phase 6.
-Cancellation is recorded in PostgreSQL and checked by the executor, including
-requests sent through another API instance. Graceful shutdown aborts and drains
-tracked work before closing clients. The API closes each run's sandbox after
-checkpointing; the interactive CLI retains the 15-minute idle policy.
+Worker concurrency defaults to two. Weekly/hourly model and compute quotas remain
+Phase 6. Worker jobs remove their sandbox after checkpointing and cleanup; the
+direct interactive CLI retains the 15-minute idle policy.
 
 GitHub login/repositories/PRs, SSE, frontend UI, deployment packaging, cloud resource
 provisioning, retention quotas and the public multi-tenant isolation gate remain

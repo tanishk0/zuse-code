@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import type { AgentConfig } from "../config.js";
 import type { AgentEvent } from "../events.js";
+import { transaction } from "./database.js";
 
 export class HttpError extends Error {
   constructor(readonly statusCode: number, message: string) { super(message); }
@@ -12,7 +13,7 @@ export class Repository {
   async user(id: string, subject = `development:${id}`) {
     await this.pool.query("INSERT INTO users(id,auth_subject) VALUES($1,$2) ON CONFLICT(id) DO NOTHING", [id, subject]);
   }
-  async create(owner: string, workspace: string, title: string, config: AgentConfig) {
+  async create(owner: string, workspace: string, title: string, config: Omit<AgentConfig, "apiKey"> & { apiKey?: string }) {
     const { apiKey: _key, ...model } = config;
     const result = await this.pool.query("INSERT INTO sessions(id,owner_id,title,workspace_ref,model_config) VALUES($1,$2,$3,$4,$5) RETURNING *",
       [randomUUID(), owner, title, workspace, model]);
@@ -48,8 +49,17 @@ export class Repository {
     await this.pool.query("INSERT INTO events(run_id,type,payload) VALUES($1,$2,$3)", [run, event.type, event]);
   }
   async requestCancel(run: string, owner: string) {
-    await this.run(run, owner);
-    await this.pool.query("UPDATE runs SET cancel_requested=true WHERE id=$1 AND status IN ('queued','running')", [run]);
+    const client = await this.pool.connect();
+    try {
+      await transaction(client, async () => {
+        const row = (await client.query("SELECT r.status FROM runs r JOIN sessions s ON s.id=r.session_id WHERE r.id=$1 AND s.owner_id=$2 AND s.status!='deleted' FOR UPDATE OF r", [run, owner])).rows[0];
+        if (!row) throw new HttpError(404, "Run not found.");
+        if (row.status === "queued") {
+          await client.query("UPDATE runs SET status='cancelled',cancel_requested=true,ended_at=now() WHERE id=$1", [run]);
+          await client.query("INSERT INTO events(run_id,type,payload) VALUES($1,'run.finished',$2)", [run, { type: "run.finished", status: "cancelled" }]);
+        } else if (row.status === "running") await client.query("UPDATE runs SET cancel_requested=true WHERE id=$1", [run]);
+      });
+    } finally { client.release(); }
   }
   async cancelled(run: string) {
     return Boolean((await this.pool.query("SELECT cancel_requested FROM runs WHERE id=$1", [run])).rows[0]?.cancel_requested);

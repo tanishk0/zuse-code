@@ -13,6 +13,8 @@ export class PostgresSessionStore implements SessionPersistence {
   private closed = false;
   private lost = false;
   private disconnected = () => { this.lost = true; };
+  private fence?: { runId: string; token: string };
+  private fencedOut = false;
   private constructor(readonly repository: Repository, readonly objects: ObjectStorage,
     readonly client: PoolClient, readonly directory: string, public state: SavedState) {
     client.on("error", this.disconnected);
@@ -45,36 +47,46 @@ export class PostgresSessionStore implements SessionPersistence {
       client.release(); if (directory) await rm(directory, { recursive: true, force: true }); throw error;
     }
   }
-  assertOwned() { if (this.closed || this.lost) throw new Error("PostgreSQL session lock was lost or closed; execution cannot continue."); }
+  assertOwned() { if (this.closed || this.lost || this.fencedOut) throw new Error("PostgreSQL lock or execution lease was lost; execution cannot continue."); }
+  setFence(runId: string, token: string) { this.fence = { runId, token }; }
+  fenceOut() { this.fencedOut = true; }
+  async verifyFence() {
+    this.assertOwned();
+    if (!this.fence) {
+      const managed = await this.client.query("SELECT id FROM runs WHERE session_id=$1 AND status='running' AND lease_token IS NOT NULL LIMIT 1", [this.state.id]);
+      if (managed.rowCount) throw new Error("A worker-managed run requires its execution token; wait for worker recovery.");
+      return;
+    }
+    const result = await this.client.query(`SELECT id FROM runs WHERE id=$1 AND session_id=$2 AND lease_token=$3
+      AND status='running' AND lease_expires_at>clock_timestamp() FOR UPDATE`, [this.fence.runId, this.state.id, this.fence.token]);
+    if (!result.rowCount) { this.fencedOut = true; throw new Error("Execution lease expired or belongs to another worker."); }
+  }
   async save() {
     this.assertOwned();
     await transaction(this.client, async () => {
+      await this.verifyFence();
       const result = await this.client.query("UPDATE sessions SET recovery=$2,updated_at=now() WHERE id=$1 AND status!='deleted' RETURNING id", [this.state.id, this.state.recovery ?? null]);
       if (!result.rowCount) throw new Error("Session is no longer writable.");
       const run = this.state.lastRun;
       if (run) {
+        if (this.fence && run.id !== this.fence.runId) throw new Error("Execution cannot write another run.");
+        // Workers publish terminal state only after sandbox cleanup, using the fenced finalization transaction.
+        const deferred = this.fence && !["queued", "running"].includes(run.status);
         const updated = await this.client.query(`INSERT INTO runs(id,session_id,instruction,status,started_at,ended_at,error)
           VALUES($1,$2,$3,$4,CASE WHEN $4='queued' THEN NULL ELSE $5::timestamptz END,$6,$7)
           ON CONFLICT(id) DO UPDATE SET status=EXCLUDED.status,started_at=COALESCE(runs.started_at,EXCLUDED.started_at),
             ended_at=EXCLUDED.ended_at,error=EXCLUDED.error
           WHERE runs.session_id=EXCLUDED.session_id AND (runs.status IN ('queued','running') OR runs.status=EXCLUDED.status) RETURNING id`,
-        [run.id, this.state.id, run.instruction ?? "Legacy instruction", run.status, run.startedAt, run.endedAt ?? null, run.error ?? null]);
+        [run.id, this.state.id, run.instruction ?? "Legacy instruction", deferred ? "running" : run.status, run.startedAt, deferred ? null : run.endedAt ?? null, deferred ? null : run.error ?? null]);
         if (!updated.rowCount) throw new Error("Run has already reached a different terminal state.");
       }
     });
     this.state.updatedAt = new Date().toISOString();
   }
-  async queue(instruction: string) {
-    this.assertOwned();
-    const active = await this.client.query("SELECT id FROM runs WHERE session_id=$1 AND status IN ('queued','running')", [this.state.id]);
-    if (active.rowCount) throw new HttpError(409, "An active run already exists.");
-    this.state.lastRun = { id: randomUUID(), instruction, status: "queued", startedAt: new Date().toISOString() };
-    await this.save();
-    return this.state.lastRun.id;
-  }
   private prefix() { return `sessions/${this.state.id}/`; }
   async commit(history: string, reason: string, saveWorkspace: (path: string) => Promise<void>): Promise<Checkpoint> {
     this.assertOwned();
+    await this.verifyFence();
     const id = randomUUID();
     const file = join(this.directory, `${id}.tar`);
     const workspaceKey = `${this.prefix()}checkpoints/${id}/workspace.tar`;
@@ -91,6 +103,7 @@ export class PostgresSessionStore implements SessionPersistence {
       this.assertOwned();
       publicationAttempted = true;
       await transaction(this.client, async () => {
+        await this.verifyFence();
         await this.client.query("INSERT INTO checkpoints(id,session_id,reason,workspace_key,history_key,workspace_hash,history_hash,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
           [id, this.state.id, reason, workspaceKey, historyKey, checkpoint.workspaceHash, checkpoint.historyHash, checkpoint.createdAt]);
         const changed = await this.client.query("UPDATE sessions SET checkpoint_id=$2,status='ready',updated_at=now() WHERE id=$1 AND status!='deleted' RETURNING id", [this.state.id, id]);
@@ -121,11 +134,15 @@ export class PostgresSessionStore implements SessionPersistence {
   }
   async writeRunHistory(history: string) {
     this.assertOwned();
+    await this.verifyFence();
     const run = this.state.lastRun;
     if (!run) return;
     const key = `${this.prefix()}runs/${run.id}/${randomUUID()}.jsonl`;
     await this.objects.putText(key, history);
-    const result = await this.client.query("UPDATE runs SET history_key=$3,history_hash=$4 WHERE id=$1 AND session_id=$2 RETURNING id", [run.id, this.state.id, key, createHash("sha256").update(history).digest("hex")]);
+    const result = await transaction(this.client, async () => {
+      await this.verifyFence();
+      return this.client.query("UPDATE runs SET history_key=$3,history_hash=$4 WHERE id=$1 AND session_id=$2 RETURNING id", [run.id, this.state.id, key, createHash("sha256").update(history).digest("hex")]);
+    });
     // Retain uploaded objects on ambiguous database failure; object GC is a later concern.
     if (!result.rowCount) throw new Error("Run disappeared before its history was saved.");
   }

@@ -48,20 +48,22 @@ export class DockerSandbox {
   private closed = false;
   private poisoned = false;
   private active = false;
-  private constructor(readonly toolTimeoutMs: number, sessionId?: string) {
+  private constructor(readonly toolTimeoutMs: number, sessionId?: string, executionToken?: string) {
     if (sessionId && !/^[0-9a-f-]{36}$/.test(sessionId)) throw new Error("Invalid sandbox session ID.");
-    this.name = sessionId ? `zuse-session-${sessionId}` : `zuse-${randomUUID()}`;
+    if (executionToken && !/^[0-9a-f-]{36}$/.test(executionToken)) throw new Error("Invalid execution token.");
+    this.name = sessionId ? `zuse-session-${sessionId}${executionToken ? `-${executionToken}` : ""}` : `zuse-${randomUUID()}`;
   }
 
-  static async create(workspace: string | undefined, options: { toolTimeoutMs?: number; sessionId?: string; archive?: string } = {}) {
+  static async create(workspace: string | undefined, options: { toolTimeoutMs?: number; sessionId?: string; archive?: string; executionToken?: string } = {}) {
     if (!workspace && !options.archive) throw new Error("A workspace or checkpoint archive is required.");
     const files = workspace ? await importFiles(workspace) : [];
     const timeout = options.toolTimeoutMs ?? 30000;
     if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 120000) throw new Error("Tool timeout must be 1–120000 ms.");
-    const sandbox = new DockerSandbox(timeout, options.sessionId);
+    const sandbox = new DockerSandbox(timeout, options.sessionId, options.executionToken);
     try {
       await dockerCommand(["run", "-d", "--name", sandbox.name, "--label", "zuse.managed=phase2",
         ...(options.sessionId ? ["--label", `zuse.session=${options.sessionId}`] : []),
+        ...(options.executionToken ? ["--label", `zuse.execution=${options.executionToken}`] : []),
         "--pull=never", "--user", "1000:1000", "--read-only", "--cap-drop=ALL",
         "--security-opt=no-new-privileges", "--network=none", "--cpus=1",
         "--memory=512m", "--memory-swap=512m", "--pids-limit=128",
@@ -78,16 +80,19 @@ export class DockerSandbox {
     }
   }
 
-  static async removeSessionContainer(sessionId: string) {
+  static async removeSessionContainer(sessionId: string, executionToken?: string) {
     if (!/^[0-9a-f-]{36}$/.test(sessionId)) throw new Error("Invalid sandbox session ID.");
-    const name = `zuse-session-${sessionId}`;
+    if (executionToken && !/^[0-9a-f-]{36}$/.test(executionToken)) throw new Error("Invalid execution token.");
+    const name = `zuse-session-${sessionId}${executionToken ? `-${executionToken}` : ""}`;
     let owner: string;
-    try { owner = await dockerCommand(["inspect", "--format", '{{ index .Config.Labels "zuse.session" }}', name]); }
+    try { owner = await dockerCommand(["inspect", "--format", executionToken
+      ? '{{ index .Config.Labels "zuse.session" }}|{{ index .Config.Labels "zuse.execution" }}'
+      : '{{ index .Config.Labels "zuse.session" }}', name]); }
     catch (error) {
       if (error instanceof Error && /no such (object|container)/i.test(error.message)) return;
       throw error;
     }
-    if (owner.trim() !== sessionId) throw new Error("Refusing to remove a container without the expected session label.");
+    if (owner.trim() !== (executionToken ? `${sessionId}|${executionToken}` : sessionId)) throw new Error("Refusing to remove a container without the expected execution labels.");
     await dockerCommand(["rm", "-f", "--volumes", name]);
   }
 

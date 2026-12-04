@@ -2,8 +2,8 @@
 # Zuse Code
 
 A TypeScript cloud coding agent built incrementally with Pi SDK **1.8.0**.
-Phases 1–4 are implemented: terminal conversations, model streaming, isolated
-Docker tools, saved-session recovery, and a PostgreSQL/S3-backed HTTP API.
+Phases 1–5 are implemented: terminal conversations, model streaming, isolated
+Docker tools, saved-session recovery, a PostgreSQL/S3-backed API, and Redis/BullMQ workers.
 Pi owns the agent loop and context management.
 
 ## Run
@@ -17,6 +17,8 @@ npm run infra:up
 npm run setup:local
 npm run sandbox:build
 npm run api
+# In a separate terminal:
+npm run worker
 ```
 
 `setup:local` preserves existing settings and generates missing development
@@ -76,8 +78,8 @@ CLI → Pi AgentSession (host) → model endpoint (host)
           ↑                              ↓
       Zuse events ← tool result / partial output
 
-HTTP API → tracked in-process execution → same Pi/Docker runtime
-        ↘ PostgreSQL (metadata/events) + S3 (workspace/Pi history)
+HTTP API → PostgreSQL run + outbox → Redis/BullMQ → separate Pi/Docker worker
+        ↘ PostgreSQL (metadata/events/leases) + S3 (workspace/Pi history)
 ```
 
 The container entrypoint executes tools only: no model connection, agent loop or
@@ -97,8 +99,9 @@ executor directly using built-in type stripping.
 - `src/db/`: PostgreSQL connections, migration execution and owner-scoped queries.
 - `migrations/`: checksummed SQL schema migrations.
 - `src/storage/s3.ts`: bounded S3 uploads/downloads and object cleanup.
-- `src/api/`: Fastify routes, development authentication and tracked run execution.
-- `compose.yaml`: local PostgreSQL and S3-compatible RustFS services with persistent volumes.
+- `src/api/`: Fastify routes, development authentication and durable run submission.
+- `src/jobs/`: durable outbox publication, BullMQ delivery, worker leases, fencing and crash reconciliation.
+- `compose.yaml`: local PostgreSQL, S3-compatible RustFS and Redis services with persistent volumes.
 - `docker/sandbox/executor.ts`: executes Pi's read/write/edit/bash/grep/find/ls implementations in Linux.
 - `docker/sandbox/cleanup.ts`: terminates tool processes, including detached children, while preserving the container's idle PID 1.
 
@@ -180,9 +183,9 @@ A live smoke test also passed with the configured NVIDIA model
 Model availability and behavior can vary; this is an observation, not a hard-coded default.
 
 The API defaults to `127.0.0.1:3001` with a development bearer token from `.env`.
-It accepts trusted workspace aliases until GitHub integration is added. **There is
-no Redis/BullMQ queue yet:** runs are persisted but execute inside the API process.
-Phase 5 adds durable background execution. GitHub OAuth/App access, web tools, SSE
+It accepts trusted workspace aliases until GitHub integration is added. **Agent
+runs now execute in a separate BullMQ worker** and survive API shutdown. See
+[Phase 5 operation and guarantees](docs/phase-5.md). GitHub OAuth/App access, web tools, SSE
 and frontend UI remain later phases; the API is not ready for arbitrary public users.
 
 Current dependency check: npm reports two moderate transitive advisories through

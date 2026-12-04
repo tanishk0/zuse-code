@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "tsx --env-file-if-exists=.env src/cli.ts",
     "api": "tsx --env-file-if-exists=.env src/api/server.ts",
+    "worker": "tsx --env-file-if-exists=.env src/jobs/main.ts",
     "infra:up": "docker compose -p zuse-code up -d --wait",
     "infra:down": "docker compose -p zuse-code down",
     "setup:local": "tsx --env-file-if-exists=.env src/setup-local.ts",
@@ -25,7 +26,9 @@
     "@aws-sdk/client-s3": "3.1184.0",
     "@earendil-works/pi-ai": "1.8.0",
     "@earendil-works/pi-coding-agent": "1.8.0",
+    "bullmq": "6.7.12",
     "fastify": "5.12.8",
+    "ioredis": "6.1.1",
     "pg": "8.23.1",
     "proper-lockfile": "4.1.2"
   },

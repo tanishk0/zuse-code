@@ -174,10 +174,12 @@ Implement one milestone per request. Do not implement the next milestone until t
 
 ## 10. Out of scope
 
-Phase 4 uses PostgreSQL/S3 by default, with development bearer identities and trusted
-workspace aliases until GitHub integration. API execution is tracked in-process;
-this is not durable queue delivery. Phase 5 adds Redis/BullMQ and worker fencing,
-and Phase 7 replaces development authentication with GitHub OAuth/App authorization.
+PostgreSQL/S3 is the default, with development bearer identities and trusted
+workspace aliases until GitHub integration. Phase 5 uses a transactional run outbox,
+Redis/BullMQ delivery and a separate worker with execution leases and fenced
+checkpoint publication. Interrupted started runs are failed after confirmed cleanup;
+they are not automatically replayed. Phase 7 replaces development authentication
+with GitHub OAuth/App authorization.
 Existing Phase 3 filesystem sessions remain available through explicit local mode.
 
 Multiple repositories in one session, general repository creation (except the approved publishing fork flow), browser tools, live previews, browser IDE, interactive terminal, per-file publishing selection, mid-run steering, cross-session memory/RAG, multi-agent orchestration, MCP tools, scheduled tasks, LSP, user-managed skills, billing, paid tiers, shared task visibility/teams and custom compaction. Add only after explicit approval.

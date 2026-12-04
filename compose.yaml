@@ -1,5 +1,17 @@
-# Runs local PostgreSQL and S3-compatible object storage; credentials are development-only defaults.
+# Runs local PostgreSQL, S3-compatible object storage and persistent Redis; credentials are development-only defaults.
 services:
+  redis:
+    image: redis:7-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
+    command: redis-server --appendonly yes --appendfsync everysec --maxmemory-policy noeviction
+    ports:
+      - "127.0.0.1:63799:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
   postgres:
     image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
     environment:
@@ -29,5 +41,6 @@ services:
     volumes:
       - object-data:/data
 volumes:
+  redis-data:
   postgres-data:
   object-data:

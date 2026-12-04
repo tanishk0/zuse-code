@@ -6,7 +6,7 @@ import { Pool, type PoolClient } from "pg";
 
 export function database(url = process.env.DATABASE_URL) {
   if (!url) throw new Error("Set DATABASE_URL to a PostgreSQL connection URL.");
-  const pool = new Pool({ connectionString: url, max: 15, connectionTimeoutMillis: 5000, idleTimeoutMillis: 10000 });
+  const pool = new Pool({ connectionString: url, max: 15, connectionTimeoutMillis: 5000, idleTimeoutMillis: 10000, query_timeout: 5000, statement_timeout: 10000 });
   pool.on("error", () => { /* active stores detect connection loss and stop writing */ });
   return pool;
 }

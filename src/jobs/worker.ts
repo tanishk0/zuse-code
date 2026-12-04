@@ -1,0 +1,153 @@
+// Executes claimed BullMQ deliveries with database leases, fenced checkpoints, cancellation and safe crash reconciliation.
+import { randomUUID } from "node:crypto";
+import { Worker } from "bullmq";
+import type { AgentConfig } from "../config.js";
+import type { AgentEvent, RunStatus } from "../events.js";
+import { transaction } from "../db/database.js";
+import { HttpError, Repository } from "../db/repository.js";
+import { PostgresSessionStore } from "../sessions/postgres-store.js";
+import { SavedSession } from "../sessions/session.js";
+import { DockerSandbox } from "../sandbox/docker.js";
+import { ObjectStorage } from "../storage/s3.js";
+import { type JobSettings, redisOptions } from "./config.js";
+import { RunQueue } from "./queue.js";
+import { appendFencedEvent, claimRun, finishRun, renewRun } from "./runs.js";
+
+export class AgentWorker {
+  readonly id = randomUUID();
+  readonly transport: RunQueue;
+  readonly worker: Worker;
+  private maintenance?: ReturnType<typeof setInterval>;
+  private maintaining = false;
+  private controllers = new Map<string, AbortController>();
+  private closing = false;
+  constructor(readonly repository: Repository, readonly objects: ObjectStorage, readonly model: AgentConfig,
+    readonly settings: JobSettings, private notice: (message: string) => void = () => {}) {
+    this.transport = new RunQueue(repository, settings);
+    this.worker = new Worker("runs", async (job) => {
+      if (typeof job.data?.runId !== "string" || !/^[0-9a-f-]{36}$/.test(job.data.runId)) return;
+      await this.execute(job.data.runId);
+    }, { prefix: settings.prefix, connection: redisOptions(settings.redisUrl, true), autorun: false,
+      concurrency: settings.concurrency, lockDuration: settings.lockDuration, stalledInterval: settings.stalledInterval });
+    this.worker.on("error", () => this.notice("Worker Redis connection unavailable; database state is retained."));
+    this.worker.on("failed", () => { /* Safe pre-claim retries remain queued in PostgreSQL. */ });
+  }
+  async start() {
+    await this.worker.waitUntilReady();
+    void this.worker.run().catch(() => this.notice("Worker broker loop stopped; restart the worker."));
+    await this.tick();
+    this.maintenance = setInterval(() => { void this.tick().catch(() => this.notice("Worker maintenance failed; retry pending.")); }, this.settings.pollMs);
+    this.maintenance.unref();
+    return this;
+  }
+  async tick() {
+    if (this.maintaining || this.closing) return;
+    this.maintaining = true;
+    try { await this.reconcile(); await this.transport.publishOnce(); }
+    finally { this.maintaining = false; }
+  }
+  async reconcile() {
+    const expired = await this.repository.pool.query(`SELECT r.*,s.owner_id FROM runs r JOIN sessions s ON s.id=r.session_id
+      WHERE r.status='running' AND r.lease_token IS NOT NULL AND r.lease_expires_at<clock_timestamp()
+      AND r.execution_host=$1 AND s.status!='deleted' LIMIT 32`, [this.settings.executionHost]);
+    for (const row of expired.rows) {
+      let store: PostgresSessionStore | undefined;
+      try {
+        store = await PostgresSessionStore.open(this.repository, this.objects, row.session_id, row.owner_id);
+        await store.committed();
+        // Free the session only after the exact abandoned attempt has been stopped.
+        await DockerSandbox.removeSessionContainer(row.session_id, row.lease_token);
+        await transaction(store.client, async () => {
+          const changed = await store!.client.query(`UPDATE runs SET status='failed',ended_at=now(),lease_expires_at=NULL,
+            error='Worker lease expired; interrupted execution was not replayed' WHERE id=$1 AND lease_token=$2
+            AND status='running' AND lease_expires_at<clock_timestamp() RETURNING id`, [row.id, row.lease_token]);
+          if (!changed.rowCount) return;
+          await store!.client.query("UPDATE sessions SET recovery=$2 WHERE id=$1", [row.session_id,
+            "A worker was interrupted. The next instruction restores the last committed workspace and Pi context. Later edits may be lost; the interrupted command was not replayed."]);
+          await store!.client.query("INSERT INTO events(run_id,type,payload) VALUES($1,'run.finished',$2)", [row.id,
+            { type: "run.finished", status: "failed", error: "Worker interrupted; no commands replayed." }]);
+        });
+      } catch (error) {
+        if (!(error instanceof HttpError && error.statusCode === 409)) this.notice("Interrupted run remains blocked until checkpoint verification and sandbox termination succeed.");
+      } finally { await store?.close(); }
+    }
+  }
+  private async execute(id: string) {
+    const row = (await this.repository.pool.query("SELECT r.*,s.owner_id FROM runs r JOIN sessions s ON s.id=r.session_id WHERE r.id=$1 AND s.status!='deleted'", [id])).rows[0];
+    if (!row || !["queued", "running"].includes(row.status)) return;
+    if (this.closing || row.status === "running") throw new Error("Run cannot be claimed yet; safe retry pending.");
+    const store = await PostgresSessionStore.open(this.repository, this.objects, row.session_id, row.owner_id);
+    if (this.closing) { await store.close(); throw new Error("Worker is shutting down before execution claim."); }
+    let claimed: Awaited<ReturnType<typeof claimRun>>;
+    try { claimed = await claimRun(store, id, this.id, this.settings.executionHost, this.settings.leaseMs); }
+    catch (error) { await store.close(); throw error; }
+    if (!claimed) { await store.close(); return; }
+    const token = claimed.lease_token as string;
+    const controller = new AbortController(); this.controllers.set(id, controller);
+    if (this.closing) controller.abort();
+    let lost = false;
+    let stopReason: RunStatus | undefined;
+    let polling = false;
+    let status: RunStatus = "failed";
+    let failure: string | undefined;
+    let session: SavedSession | undefined;
+    let closingStore = false;
+    let events: Promise<void> = Promise.resolve();
+    const stop = (reason: RunStatus) => { stopReason ??= reason; controller.abort(); };
+    const deadline = setTimeout(() => stop("timed_out"), Math.max(1, new Date(claimed.deadline_at).getTime() - Date.now()));
+    const heartbeat = setInterval(() => {
+      if (polling) return; polling = true;
+      void (async () => {
+        if (!closingStore) store.assertOwned();
+        const lease = await renewRun(this.repository, id, token, this.settings.leaseMs);
+        if (!lease) throw new Error("Lease lost.");
+        if (lease.cancel_requested) stop("cancelled");
+        if (new Date(lease.deadline_at).getTime() <= Date.now()) stop("timed_out");
+      })().catch(() => { lost = true; store.fenceOut(); stop("failed"); }).finally(() => { polling = false; });
+    }, 500);
+    const append = (event: AgentEvent) => {
+      if (event.type === "run.finished") { failure = event.error; return; }
+      events = events.then(() => appendFencedEvent(this.repository, id, token, event));
+      void events.catch(() => stop("failed"));
+    };
+    try {
+      session = await SavedSession.open(this.model, row.session_id, {
+        store, executionToken: token, beforeTool: () => store.verifyFence(),
+      });
+      await DockerSandbox.removeSessionContainer(row.session_id); // Clean a legacy, unleased workspace only under its session lock.
+      status = await session.prompt(row.instruction, append, controller.signal, id);
+      await events;
+    } catch (error) {
+      failure = error instanceof Error ? error.message.split(this.model.apiKey).join("[REDACTED]") : "Worker execution failed.";
+      status = "failed";
+    } finally {
+      let cleaned = false;
+      closingStore = true;
+      try {
+        if (session) await session.close(); else await store.close();
+        await DockerSandbox.removeSessionContainer(row.session_id, token);
+        cleaned = true;
+      } catch {
+        try { await DockerSandbox.removeSessionContainer(row.session_id, token); cleaned = true; }
+        catch { this.notice("Sandbox cleanup unconfirmed; session remains blocked for reconciliation."); }
+        failure ??= "Checkpoint or cleanup failed; latest committed checkpoint remains authoritative.";
+        status = "failed";
+      }
+      await events.catch(() => {});
+      try {
+        if (!lost && cleaned) await finishRun(this.repository, id, token, stopReason ?? status, failure);
+      } finally {
+        clearTimeout(deadline); clearInterval(heartbeat); this.controllers.delete(id);
+        await store.close().catch(() => {});
+      }
+    }
+  }
+  async close() {
+    if (this.closing) return;
+    this.closing = true; clearInterval(this.maintenance);
+    for (const controller of this.controllers.values()) controller.abort();
+    await this.worker.close();
+    while (this.maintaining) await new Promise((accept) => setTimeout(accept, 25));
+    await this.transport.close();
+  }
+}

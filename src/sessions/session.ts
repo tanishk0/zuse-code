@@ -9,6 +9,7 @@ import { SessionStore, type SessionPersistence } from "./store.js";
 
 export interface SessionOptions {
   root?: string; idleTimeoutMs?: number; onNotice?: (message: string) => void; store?: SessionPersistence;
+  executionToken?: string; beforeTool?: () => Promise<void>;
 }
 function validate(options: SessionOptions) {
   const timeout = options.idleTimeoutMs ?? 15 * 60 * 1000;
@@ -57,7 +58,7 @@ export class SavedSession {
     const session = new SavedSession(store, { ...store.state.model, apiKey: config.apiKey }, options);
     try {
       await store.committed();
-      await DockerSandbox.removeSessionContainer(id);
+      await DockerSandbox.removeSessionContainer(id, options.executionToken);
       if (store.state.lastRun?.status === "running") {
         store.state.lastRun.status = "failed";
         store.state.lastRun.endedAt = new Date().toISOString();
@@ -74,15 +75,19 @@ export class SavedSession {
     if (this.agent) return;
     this.store.assertOwned();
     const saved = this.store.state.checkpoint ? await this.store.committed() : undefined;
-    this.sandbox = await DockerSandbox.create(saved ? undefined : workspace, { sessionId: this.id, archive: saved?.archive });
+    this.sandbox = await DockerSandbox.create(saved ? undefined : workspace, { sessionId: this.id, archive: saved?.archive, executionToken: this.options.executionToken });
     try {
       this.manager = SessionManager.inMemory(this.store.directory, undefined,
         saved ? parseSessionEntries(saved.history) : undefined);
       if (this.store.state.recovery) {
         this.manager.appendCustomMessageEntry("recovery", this.store.state.recovery, true);
       }
+      const tools = this.sandbox.toolDefinitions().map((tool) => ({ ...tool, execute: async (...args: Parameters<typeof tool.execute>) => {
+        await this.options.beforeTool?.();
+        return tool.execute(...args);
+      } }));
       this.agent = await createMinimalAgent(this.config, this.store.directory,
-        { tools: this.sandbox.toolDefinitions(), toolWorkspace: "/workspace" }, {
+        { tools, toolWorkspace: "/workspace" }, {
           manager: this.manager,
           onHistory: () => this.store.writeRunHistory(this.serialize()),
           onTurnEnd: () => this.checkpoint("completed agent turn"),

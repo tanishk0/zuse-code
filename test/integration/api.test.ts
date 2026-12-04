@@ -16,6 +16,8 @@ import { Repository } from "../../src/db/repository.js";
 import { ObjectStorage } from "../../src/storage/s3.js";
 import { PostgresSessionStore } from "../../src/sessions/postgres-store.js";
 import type { AgentConfig } from "../../src/config.js";
+import { AgentWorker } from "../../src/jobs/worker.js";
+import { jobSettings } from "../../src/jobs/config.js";
 
 function reply(res: ServerResponse, tool?: { name: string; args: object }, text = "Task complete.") {
   const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: `call-${randomUUID()}`, type: "function",
@@ -57,11 +59,23 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
   const identities = new Map([[token, owner], [otherToken, other]]);
   let service = new SessionService(repository, objects, config, new Map([["fixture", workspace]]));
   let app = createApp(service, identities);
+  const settings = { ...jobSettings({ REDIS_URL: "redis://127.0.0.1:63799" }), prefix: `test_${randomUUID().replaceAll("-", "")}`, pollMs: 100, lockDuration: 3000, stalledInterval: 1000 };
+  const worker = new AgentWorker(repository, objects, config, settings);
+  async function waitForRun(id: string) {
+    const deadline = Date.now() + 45000;
+    while (Date.now() < deadline) {
+      const run = await repository.run(id, owner);
+      if (!["queued", "running"].includes(run.status)) return run;
+      await delay(100);
+    }
+    throw new Error(`Run ${id} did not finish.`);
+  }
   const sessionIds: string[] = [];
   try {
     await migrate(pool); await migrate(pool); await objects.initialize();
-    assert.equal((await pool.query("SELECT count(*) FROM schema_migrations")).rows[0].count, "1");
+    assert.equal((await pool.query("SELECT count(*) FROM schema_migrations")).rows[0].count, "2");
     await repository.user(owner); await repository.user(other);
+    await worker.start();
     assert.equal((await app.inject({ url: "/sessions" })).statusCode, 401);
     assert.equal((await app.inject({ url: "/readyz" })).statusCode, 200);
     assert.equal((await app.inject({ method: "POST", url: "/sessions", headers, payload: { workspace: "../../secrets" } })).statusCode, 400);
@@ -79,7 +93,7 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
     const concurrent = await Promise.all([1, 2].map(() => app.inject({ method: "POST", url: `/sessions/${id}/runs`, headers, payload: { instruction: "Remember orchid-api-93 in a file." } })));
     assert.deepEqual(concurrent.map((response) => response.statusCode).sort(), [202, 409], concurrent.map((response) => response.body).join("\n"));
     const run = concurrent.find((response) => response.statusCode === 202)!.json().run_id as string;
-    await service.waitForRuns();
+    await waitForRun(run);
     const result = await app.inject({ url: `/runs/${run}`, headers });
     assert.equal(result.json().status, "completed", result.body);
     assert.equal((await app.inject({ url: `/runs/${run}`, headers: otherHeaders })).statusCode, 404);
@@ -94,12 +108,13 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
     responses.push((res) => reply(res, { name: "read", args: { path: "remember.txt" } }), (res) => reply(res));
     const followup = await app.inject({ method: "POST", url: `/sessions/${id}/runs`, headers, payload: { instruction: "Read the value saved in the previous message." } });
     assert.equal(followup.statusCode, 202, followup.body);
-    await service.waitForRuns();
+    await waitForRun(followup.json().run_id);
     assert.ok(requests[2]?.includes("Remember orchid-api-93 in a file."));
     const followupEvents = (await app.inject({ url: `/runs/${followup.json().run_id}/events`, headers })).body;
     assert.match(followupEvents, /orchid-api-93/);
     assert.equal(await readFile(join(workspace, "original.txt"), "utf8"), "host stays unchanged");
     // Verify database and advisory-lock protection independently of HTTP checks.
+    await worker.worker.pause();
     const held = await PostgresSessionStore.open(repository, objects, id, owner);
     await assert.rejects(PostgresSessionStore.open(repository, objects, id, owner), /already in use/);
     await held.close();
@@ -110,9 +125,11 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
     const interrupted = randomUUID();
     await pool.query("INSERT INTO runs(id,session_id,instruction,status) VALUES($1,$2,'interrupted instruction','queued')", [interrupted, id]);
     const beforeRecovery = requests.length;
-    await new SessionService(repository, objects, config, new Map([["fixture", workspace]])).recover();
-    assert.equal((await repository.run(interrupted, owner)).status, "failed");
+    await worker.reconcile();
+    assert.equal((await repository.run(interrupted, owner)).status, "queued");
     assert.equal(requests.length, beforeRecovery, "startup recovery must not call the model");
+    await repository.requestCancel(interrupted, owner);
+    worker.worker.resume();
     // A failed object upload must not advance the durable checkpoint reference.
     class FailingStorage extends ObjectStorage { override async putText() { throw new Error("simulated S3 outage"); } }
     const failingObjects = new FailingStorage(options);
@@ -141,7 +158,7 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
     const secondApi = createApp(new SessionService(repository, objects, config, new Map([["fixture", workspace]])), identities);
     try { assert.equal((await secondApi.inject({ method: "POST", url: `/runs/${pendingId}/cancel`, headers })).statusCode, 202); }
     finally { await secondApi.close(); }
-    await service.waitForRuns();
+    await waitForRun(pendingId);
     assert.equal((await app.inject({ url: `/runs/${pendingId}`, headers })).json().status, "cancelled");
     const renamed = await app.inject({ method: "PATCH", url: `/sessions/${id}`, headers, payload: { title: "Renamed" } });
     assert.equal(renamed.json().title, "Renamed");
@@ -153,6 +170,10 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
     assert.equal((await objects.client.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: `sessions/${id}/` }))).KeyCount, 0);
   } finally {
     await app.close();
+    await worker.close();
+    const { Queue } = await import("bullmq");
+    const cleanup = new Queue("runs", { prefix: settings.prefix, connection: { host: "127.0.0.1", port: 63799 } });
+    await cleanup.obliterate({ force: true }); await cleanup.close();
     for (const id of sessionIds) await objects.removeSession(id);
     await objects.client.send(new DeleteBucketCommand({ Bucket: bucket })).catch(() => {}); objects.close();
     const stopped = new Promise<void>((accept) => modelServer.close(() => accept())); modelServer.closeAllConnections(); await stopped;

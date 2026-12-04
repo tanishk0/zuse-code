@@ -11,6 +11,7 @@ async function main() {
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   const defaults: Record<string, string> = {
     DATABASE_URL: "postgresql://zuse:zuse-local-development@127.0.0.1:54329/zuse",
+    REDIS_URL: "redis://127.0.0.1:63799",
     ZUSE_S3_ENDPOINT: "http://127.0.0.1:9000", ZUSE_S3_REGION: "us-east-1", ZUSE_S3_BUCKET: "zuse-checkpoints",
     ZUSE_S3_ACCESS_KEY_ID: "zuse-local", ZUSE_S3_SECRET_ACCESS_KEY: "zuse-local-development", ZUSE_S3_FORCE_PATH_STYLE: "true",
     ZUSE_API_TOKEN: randomBytes(32).toString("hex"), ZUSE_DEV_USER_ID: "11111111-1111-4111-8111-111111111111",
