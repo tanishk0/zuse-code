@@ -73,6 +73,7 @@ export class SessionService {
         await store.client.query("UPDATE sessions SET status='deleted',updated_at=now() WHERE id=$1", [id]);
       });
       await this.objects.removeSession(id);
+      await this.repository.pool.query("DELETE FROM stored_objects WHERE session_id=$1", [id]);
     } finally { await store.close(); }
   }
   async close() { this.closing = true; }

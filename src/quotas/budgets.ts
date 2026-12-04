@@ -1,0 +1,79 @@
+// Serializes admission in PostgreSQL and keeps uncertain or interrupted usage charged rather than silently refunded.
+import { randomUUID } from "node:crypto";
+import type { Pool, PoolClient } from "pg";
+import { transaction } from "../db/database.js";
+import { HttpError } from "../db/repository.js";
+import { quotaSettings, type QuotaSettings } from "./config.js";
+
+export const QUOTA_LOCK = 7240199;
+export async function lockQuota(client: PoolClient) {
+  // One deployment-wide lock gives rate, user and compute admissions the same ordering across processes.
+  await client.query("SELECT pg_advisory_xact_lock($1)", [QUOTA_LOCK]);
+}
+export async function tokenUsage(client: Pool | PoolClient, owner: string) {
+  return (await client.query(`SELECT
+    COALESCE(sum(charged_tokens) FILTER (WHERE created_at>=date_trunc('hour',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' OR finished_at IS NULL),0)::float8 AS hourly,
+    COALESCE(sum(charged_tokens) FILTER (WHERE created_at>=date_trunc('week',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' OR finished_at IS NULL),0)::float8 AS weekly
+    FROM model_requests WHERE owner_id=$1`, [owner])).rows[0] as { hourly: number; weekly: number };
+}
+export class Budgets {
+  constructor(readonly pool: Pool, readonly limits: QuotaSettings = quotaSettings()) {}
+  async reserve(run: string, fence: string, model: string, tokens: number) {
+    const client = await this.pool.connect();
+    try {
+      return await transaction(client, async () => {
+        await lockQuota(client);
+        // A crashed gateway retains its full charge and releases its provider slot only after the request deadline plus grace.
+        await client.query("UPDATE model_requests SET finished_at=clock_timestamp(),accounting='conservative' WHERE finished_at IS NULL AND expires_at<clock_timestamp()");
+        const row = (await client.query(`SELECT s.owner_id FROM runs r JOIN sessions s ON s.id=r.session_id
+          WHERE r.id=$1 AND r.lease_token=$2 AND r.status='running' AND NOT r.cancel_requested
+          AND r.lease_expires_at>clock_timestamp() AND r.deadline_at>clock_timestamp() AND s.status='ready'`, [run, fence])).rows[0];
+        if (!row) throw new HttpError(409, "Model request no longer owns a live run.");
+        const usage = await tokenUsage(client, row.owner_id);
+        if (usage.hourly + tokens > this.limits.hourlyTokens || usage.weekly + tokens > this.limits.weeklyTokens)
+          throw new HttpError(429, "Token allowance exhausted or insufficient for the next model reservation. Check /usage for UTC reset times.");
+        const global = (await client.query(`SELECT count(*) FILTER (WHERE created_at>clock_timestamp()-interval '60 seconds')::int AS recent,
+          count(*) FILTER (WHERE finished_at IS NULL)::int AS active FROM model_requests`)).rows[0];
+        if (global.recent >= this.limits.providerRpm || global.active >= this.limits.providerConcurrency)
+          throw new HttpError(429, "Model provider is at its request or concurrency limit; try again shortly.");
+        const id = randomUUID();
+        await client.query(`INSERT INTO model_requests(id,owner_id,run_id,model,reserved_tokens,charged_tokens,expires_at)
+          VALUES($1,$2,$3,$4,$5,$5,clock_timestamp()+$6*interval '1 millisecond')`,
+        [id, row.owner_id, run, model, tokens, this.limits.requestTimeoutMs + 30000]);
+        return id;
+      });
+    } finally { client.release(); }
+  }
+  async settle(id: string, reported?: number) {
+    const valid = Number.isSafeInteger(reported) && reported! >= 0;
+    // Idempotent: late settlement after crash reconciliation cannot refund an already closed reservation.
+    await this.pool.query(`UPDATE model_requests SET charged_tokens=CASE WHEN $2::bigint IS NULL THEN reserved_tokens ELSE $2 END,
+      accounting=CASE WHEN $2::bigint IS NULL THEN 'conservative' ELSE 'reported' END,finished_at=clock_timestamp()
+      WHERE id=$1 AND finished_at IS NULL`, [id, valid ? reported : null]);
+  }
+  async usage(owner: string) {
+    const tokens = await tokenUsage(this.pool, owner);
+    const compute = (await this.pool.query(`SELECT
+      COALESCE(sum(compute_ms) FILTER(WHERE r.started_at>=date_trunc('hour',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),0)::float8 AS hourly,
+      COALESCE(sum(compute_ms) FILTER(WHERE r.started_at>=date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),0)::float8 AS daily
+      FROM runs r JOIN sessions s ON s.id=r.session_id WHERE s.owner_id=$1`, [owner])).rows[0];
+    const stored = (await this.pool.query("SELECT COALESCE(sum(bytes),0)::float8 AS bytes FROM stored_objects WHERE owner_id=$1", [owner])).rows[0].bytes;
+    const resets = (await this.pool.query(`SELECT
+      (date_trunc('hour',now() AT TIME ZONE 'UTC')+interval '1 hour') AT TIME ZONE 'UTC' AS hourly,
+      (date_trunc('day',now() AT TIME ZONE 'UTC')+interval '1 day') AT TIME ZONE 'UTC' AS daily,
+      (date_trunc('week',now() AT TIME ZONE 'UTC')+interval '1 week') AT TIME ZONE 'UTC' AS weekly`)).rows[0];
+    return { tokens: { ...tokens, hourlyLimit: this.limits.hourlyTokens, weeklyLimit: this.limits.weeklyTokens,
+      hourlyRemaining: Math.max(0, this.limits.hourlyTokens - tokens.hourly), weeklyRemaining: Math.max(0, this.limits.weeklyTokens - tokens.weekly) },
+      computeMs: compute, storedBytes: stored, limits: this.limits, resets, accounting: "Includes outstanding and uncertain reservations; compute is charged to the UTC period in which a run starts." };
+  }
+  async storage(client: PoolClient, session: string, key: string, bytes: number) {
+    await transaction(client, async () => {
+      await lockQuota(client);
+      const row = (await client.query("SELECT owner_id FROM sessions WHERE id=$1 AND status!='deleted'", [session])).rows[0];
+      if (!row) throw new HttpError(404, "Session not found.");
+      const total = (await client.query("SELECT COALESCE(sum(bytes),0)::float8 AS bytes FROM stored_objects WHERE owner_id=$1", [row.owner_id])).rows[0].bytes;
+      if (total + bytes > this.limits.storageBytes) throw new HttpError(429, "Saved storage allowance exhausted; delete unused sessions.");
+      await client.query("INSERT INTO stored_objects(object_key,owner_id,session_id,bytes) VALUES($1,$2,$3,$4)", [key, row.owner_id, session, bytes]);
+    });
+  }
+}

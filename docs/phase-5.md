@@ -114,6 +114,6 @@ cancellation, deadlines, a real killed worker process, stale checkpoint rejectio
 and old cleanup leaving a newer container intact. Model responses are scripted;
 the Pi loop and Docker execution are real.
 
-SSE, the model gateway and token/compute quotas, GitHub authentication, web tools,
+The gateway and quotas are now implemented in [Phase 6](phase-6.md). SSE, GitHub authentication, web tools,
 frontend UI and the public-isolation gate remain later phases. Older checkpoint
 and transcript objects still need retention/garbage collection.

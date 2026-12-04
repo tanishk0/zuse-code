@@ -1,5 +1,6 @@
 // Coordinates durable Pi history, paired workspace checkpoints, idle shutdown and recovery without replaying interrupted runs.
 import { randomUUID } from "node:crypto";
+import type { StreamFunction } from "@earendil-works/pi-ai";
 import { parseSessionEntries, SessionManager } from "@earendil-works/pi-coding-agent";
 import { createMinimalAgent } from "../agent.js";
 import type { AgentConfig } from "../config.js";
@@ -10,6 +11,7 @@ import { SessionStore, type SessionPersistence } from "./store.js";
 export interface SessionOptions {
   root?: string; idleTimeoutMs?: number; onNotice?: (message: string) => void; store?: SessionPersistence;
   executionToken?: string; beforeTool?: () => Promise<void>;
+  modelStream?: StreamFunction;
 }
 function validate(options: SessionOptions) {
   const timeout = options.idleTimeoutMs ?? 15 * 60 * 1000;
@@ -91,7 +93,7 @@ export class SavedSession {
           manager: this.manager,
           onHistory: () => this.store.writeRunHistory(this.serialize()),
           onTurnEnd: () => this.checkpoint("completed agent turn"),
-        });
+        }, this.options.modelStream);
       this.notice(saved ? "Restored saved workspace into a new container." : "Created a new session workspace.");
     } catch (error) { await this.sandbox.dispose(); this.sandbox = undefined; throw error; }
   }

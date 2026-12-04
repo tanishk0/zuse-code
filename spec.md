@@ -97,6 +97,7 @@ GitHub OAuth authenticates the user; it does not by itself grant a GitHub App ac
 No pricing, billing or paid tiers in V1. Built-in models and compute are funded by the deployment, with server-enforced limits to prevent abuse.
 
 - Initial allowance: **500,000 input + output tokens per user per week** across all sessions and models. Also enforce a smaller hourly allowance; its value and reset semantics must be chosen before deployment.
+  Phase 6 defaults to 50,000/hour, with UTC calendar-hour and Monday-week resets; both allowances are configurable. Each call conservatively reserves the full configured context window, then reconciles reported total tokens. Uncertain or missing usage retains the reservation.
 - Enforce provider request-rate and concurrency limits globally, independently from token allowances. Verify the actual NVIDIA account/model limits rather than assuming a rate from this document.
 - Configure per-user active-run, hourly/daily compute, run-duration, saved-workspace and storage limits, plus deployment-wide sandbox concurrency limits. Exact values remain configurable; one active agent run per user is the initial concurrency policy.
 - Bound each sandbox's CPU, RAM, disk and process usage, and bound tool execution time and stored output.
@@ -180,6 +181,11 @@ Redis/BullMQ delivery and a separate worker with execution leases and fenced
 checkpoint publication. Interrupted started runs are failed after confirmed cleanup;
 they are not automatically replayed. Phase 7 replaces development authentication
 with GitHub OAuth/App authorization.
+Phase 6 adds a trusted gateway module in the worker via Pi's streaming hook,
+PostgreSQL token/storage ledgers, configurable compute/concurrency/workspace
+admission and owner-scoped `GET /usage`. See [Phase 6](docs/phase-6.md) for exact
+reset, reservation, crash and legacy-development-CLI semantics. The deployment's
+single configured model is currently the allowlist; additional models are not yet registered.
 Existing Phase 3 filesystem sessions remain available through explicit local mode.
 
 Multiple repositories in one session, general repository creation (except the approved publishing fork flow), browser tools, live previews, browser IDE, interactive terminal, per-file publishing selection, mid-run steering, cross-session memory/RAG, multi-agent orchestration, MCP tools, scheduled tasks, LSP, user-managed skills, billing, paid tiers, shared task visibility/teams and custom compaction. Add only after explicit approval.

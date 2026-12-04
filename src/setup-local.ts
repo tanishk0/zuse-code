@@ -4,6 +4,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { loadEnvFile } from "node:process";
 import { database, migrate } from "./db/database.js";
 import { ObjectStorage, storageOptions } from "./storage/s3.js";
+import { inventoryStorage } from "./quotas/inventory.js";
 
 async function main() {
   let existing = "";
@@ -31,7 +32,10 @@ async function main() {
   loadEnvFile(".env");
   const pool = database();
   const objects = new ObjectStorage(storageOptions());
-  try { await migrate(pool); await objects.initialize(); console.log("Local PostgreSQL migrations and object bucket are ready. Existing model credentials were preserved; API token was not printed."); }
+  try {
+    await migrate(pool); await objects.initialize(); await inventoryStorage(pool, objects);
+    console.log("Local migrations, object bucket and storage quota inventory are ready. Existing model credentials were preserved; API token was not printed.");
+  }
   finally { objects.close(); await pool.end(); }
 }
 main().catch(() => { console.error("Local setup failed. Check Docker services and .env settings."); process.exitCode = 1; });

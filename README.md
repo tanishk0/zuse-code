@@ -2,8 +2,9 @@
 # Zuse Code
 
 A TypeScript cloud coding agent built incrementally with Pi SDK **1.8.0**.
-Phases 1–5 are implemented: terminal conversations, model streaming, isolated
-Docker tools, saved-session recovery, a PostgreSQL/S3-backed API, and Redis/BullMQ workers.
+Phases 1–6 are implemented: terminal conversations, model streaming, isolated
+Docker tools, saved-session recovery, a PostgreSQL/S3-backed API, Redis/BullMQ workers,
+and a trusted model gateway with durable quotas.
 Pi owns the agent loop and context management.
 
 ## Run
@@ -79,6 +80,8 @@ CLI → Pi AgentSession (host) → model endpoint (host)
       Zuse events ← tool result / partial output
 
 HTTP API → PostgreSQL run + outbox → Redis/BullMQ → separate Pi/Docker worker
+                                                       ↓
+                                              model gateway → provider
         ↘ PostgreSQL (metadata/events/leases) + S3 (workspace/Pi history)
 ```
 
@@ -101,6 +104,7 @@ executor directly using built-in type stripping.
 - `src/storage/s3.ts`: bounded S3 uploads/downloads and object cleanup.
 - `src/api/`: Fastify routes, development authentication and durable run submission.
 - `src/jobs/`: durable outbox publication, BullMQ delivery, worker leases, fencing and crash reconciliation.
+- `src/quotas/`: trusted streaming gateway, PostgreSQL token/compute/storage budgets and legacy object inventory.
 - `compose.yaml`: local PostgreSQL, S3-compatible RustFS and Redis services with persistent volumes.
 - `docker/sandbox/executor.ts`: executes Pi's read/write/edit/bash/grep/find/ls implementations in Linux.
 - `docker/sandbox/cleanup.ts`: terminates tool processes, including detached children, while preserving the container's idle PID 1.
@@ -185,7 +189,9 @@ Model availability and behavior can vary; this is an observation, not a hard-cod
 The API defaults to `127.0.0.1:3001` with a development bearer token from `.env`.
 It accepts trusted workspace aliases until GitHub integration is added. **Agent
 runs now execute in a separate BullMQ worker** and survive API shutdown. See
-[Phase 5 operation and guarantees](docs/phase-5.md). GitHub OAuth/App access, web tools, SSE
+[Phase 5 operation and guarantees](docs/phase-5.md) and [Phase 6 quotas](docs/phase-6.md).
+The API/worker path enforces quotas; the direct CLI remains unmetered trusted development tooling.
+GitHub OAuth/App access, web tools, SSE
 and frontend UI remain later phases; the API is not ready for arbitrary public users.
 
 Current dependency check: npm reports two moderate transitive advisories through

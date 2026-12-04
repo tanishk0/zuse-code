@@ -28,7 +28,7 @@ function reply(res: ServerResponse, tool?: { name: string; args: object }) {
   const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: `call-${randomUUID()}`, type: "function",
     function: { name: tool.name, arguments: JSON.stringify(tool.args) } }] } : { role: "assistant", content: "Verified." };
   res.writeHead(200, { "content-type": "text/event-stream" });
-  res.end(`data: ${JSON.stringify({ id: "reply", model: "test", choices: [{ index: 0, delta, finish_reason: tool ? "tool_calls" : "stop" }] })}\n\ndata: [DONE]\n\n`);
+  res.end(`data: ${JSON.stringify({ id: "reply", model: "test", choices: [{ index: 0, delta, finish_reason: tool ? "tool_calls" : "stop" }], usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } })}\n\ndata: [DONE]\n\n`);
 }
 async function until<T>(check: () => Promise<T | undefined>, timeout = 45000): Promise<T> {
   const deadline = Date.now() + timeout;

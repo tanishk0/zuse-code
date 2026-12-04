@@ -4,6 +4,8 @@ import type { Pool } from "pg";
 import type { AgentConfig } from "../config.js";
 import type { AgentEvent } from "../events.js";
 import { transaction } from "./database.js";
+import { lockQuota } from "../quotas/budgets.js";
+import { quotaSettings } from "../quotas/config.js";
 
 export class HttpError extends Error {
   constructor(readonly statusCode: number, message: string) { super(message); }
@@ -15,9 +17,18 @@ export class Repository {
   }
   async create(owner: string, workspace: string, title: string, config: Omit<AgentConfig, "apiKey"> & { apiKey?: string }) {
     const { apiKey: _key, ...model } = config;
-    const result = await this.pool.query("INSERT INTO sessions(id,owner_id,title,workspace_ref,model_config) VALUES($1,$2,$3,$4,$5) RETURNING *",
-      [randomUUID(), owner, title, workspace, model]);
-    return result.rows[0];
+    const client = await this.pool.connect();
+    try { return await transaction(client, async () => {
+      await lockQuota(client);
+      const limits = quotaSettings();
+      const count = (await client.query("SELECT count(*) FROM sessions WHERE owner_id=$1 AND status!='deleted'", [owner])).rows[0].count;
+      if (Number(count) >= limits.savedWorkspaces) throw new HttpError(429, "Saved workspace allowance exhausted; delete an unused session.");
+      const busy = (await client.query(`SELECT (SELECT count(*) FROM runs WHERE status='running')+
+        (SELECT count(*) FROM sessions WHERE status='initializing') AS total`)).rows[0].total;
+      if (Number(busy) >= limits.globalRuns) throw new HttpError(429, "Deployment sandbox capacity is busy; try again shortly.");
+      return (await client.query("INSERT INTO sessions(id,owner_id,title,workspace_ref,model_config) VALUES($1,$2,$3,$4,$5) RETURNING *",
+        [randomUUID(), owner, title, workspace, model])).rows[0];
+    }); } finally { client.release(); }
   }
   async session(id: string, owner: string, includeDeleted = false) {
     const result = await this.pool.query("SELECT * FROM sessions WHERE id=$1 AND owner_id=$2 AND ($3 OR status!='deleted')", [id, owner, includeDeleted]);

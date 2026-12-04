@@ -12,6 +12,8 @@ import { ObjectStorage } from "../storage/s3.js";
 import { type JobSettings, redisOptions } from "./config.js";
 import { RunQueue } from "./queue.js";
 import { appendFencedEvent, claimRun, finishRun, renewRun } from "./runs.js";
+import { Budgets } from "../quotas/budgets.js";
+import { modelGateway } from "../quotas/gateway.js";
 
 export class AgentWorker {
   readonly id = randomUUID();
@@ -111,8 +113,14 @@ export class AgentWorker {
       void events.catch(() => stop("failed"));
     };
     try {
-      session = await SavedSession.open(this.model, row.session_id, {
+      const selected = { ...store.state.model, apiKey: this.model.apiKey };
+      // Stored sessions may not choose another endpoint/model or raise the current deployment's caps.
+      if (selected.model !== this.model.model || selected.baseUrl !== this.model.baseUrl ||
+          selected.contextWindow > this.model.contextWindow || selected.maxTokens > this.model.maxTokens)
+        throw new Error("Session model is no longer enabled; create a session with the current model settings.");
+      session = await SavedSession.open({ ...this.model, apiKey: "gateway-managed" }, row.session_id, {
         store, executionToken: token, beforeTool: () => store.verifyFence(),
+        modelStream: modelGateway(new Budgets(this.repository.pool), selected, id, token),
       });
       await DockerSandbox.removeSessionContainer(row.session_id); // Clean a legacy, unleased workspace only under its session lock.
       status = await session.prompt(row.instruction, append, controller.signal, id);

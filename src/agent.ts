@@ -1,7 +1,7 @@
 // Configures Pi's model, tools and conversation, and manages each run's events, deadline and cancellation.
 import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
-import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
+import { InMemoryCredentialStore, type StreamFunction } from "@earendil-works/pi-ai";
 import {
   createAgentSession, createExtensionRuntime, ModelRuntime, SessionManager, SettingsManager,
   type ResourceLoader, type ToolDefinition,
@@ -33,7 +33,8 @@ function emptyResources(toolWorkspace?: string): ResourceLoader {
 
 export async function createMinimalAgent(config: AgentConfig, workspace: string,
   remote?: { tools: ToolDefinition[]; toolWorkspace: string },
-  persistence?: { manager: SessionManager; onHistory: () => Promise<void>; onTurnEnd: () => Promise<void> }) {
+  persistence?: { manager: SessionManager; onHistory: () => Promise<void>; onTurnEnd: () => Promise<void> },
+  stream?: StreamFunction) {
   const cwd = resolve(workspace);
   if (!(await stat(cwd)).isDirectory()) throw new Error("Workspace must be an existing directory.");
   const modelRuntime = await ModelRuntime.create({
@@ -45,6 +46,7 @@ export async function createMinimalAgent(config: AgentConfig, workspace: string,
   modelRuntime.registerProvider("zuse", {
     baseUrl: config.baseUrl,
     api: "openai-completions",
+    ...(stream ? { streamSimple: stream } : {}),
     models: [{
       id: config.model, name: config.model, reasoning: false, input: ["text"],
       contextWindow: config.contextWindow, maxTokens: config.maxTokens,

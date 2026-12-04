@@ -90,5 +90,16 @@ export class ObjectStorage {
       continuation = page.NextContinuationToken;
     } while (continuation);
   }
+  async inventorySession(id: string) {
+    const objects: Array<{ key: string; bytes: number }> = [];
+    let continuation: string | undefined;
+    do {
+      const page = await this.client.send(new ListObjectsV2Command({ Bucket: this.options.bucket,
+        Prefix: `sessions/${id}/`, ContinuationToken: continuation }));
+      for (const object of page.Contents ?? []) if (object.Key && object.Size !== undefined) objects.push({ key: object.Key, bytes: object.Size });
+      continuation = page.NextContinuationToken;
+    } while (continuation);
+    return objects;
+  }
   close() { this.client.destroy(); }
 }

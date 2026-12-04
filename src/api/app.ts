@@ -4,6 +4,7 @@ import Fastify, { type FastifyRequest } from "fastify";
 import { HttpError } from "../db/repository.js";
 import { UUID_PATTERN } from "./config.js";
 import { SessionService } from "./service.js";
+import { Budgets } from "../quotas/budgets.js";
 
 export function createApp(service: SessionService, identities: ReadonlyMap<string, string>) {
   const app = Fastify({ logger: false, bodyLimit: 65536,
@@ -37,6 +38,7 @@ export function createApp(service: SessionService, identities: ReadonlyMap<strin
     catch { return reply.code(503).send({ status: "unavailable" }); }
   });
   app.get("/models", async () => [{ id: service.model.model, name: service.model.model }]);
+  app.get("/usage", async (request) => new Budgets(service.repository.pool).usage(owner(request)));
   app.get("/workspaces", async () => [...service.workspaces.keys()].map((id) => ({ id })));
   app.post<{ Body: { workspace: string; title?: string } }>("/sessions", { schema: { body: {
     type: "object", required: ["workspace"], additionalProperties: false,

@@ -110,8 +110,8 @@ shutdown does not cancel queued or running work. Execution leases and attempt
 tokens guard tool admission, checkpoints and final state. See [Phase 5](phase-5.md)
 for operation, cancellation, deadlines and interrupted-worker recovery.
 
-Worker concurrency defaults to two. Weekly/hourly model and compute quotas remain
-Phase 6. Worker jobs remove their sandbox after checkpointing and cleanup; the
+Worker concurrency defaults to two. Weekly/hourly model and compute quotas are
+implemented in [Phase 6](phase-6.md). Worker jobs remove their sandbox after checkpointing and cleanup; the
 direct interactive CLI retains the 15-minute idle policy.
 
 GitHub login/repositories/PRs, SSE, frontend UI, deployment packaging, cloud resource

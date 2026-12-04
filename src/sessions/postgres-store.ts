@@ -1,6 +1,6 @@
 // Implements session persistence with PostgreSQL metadata and immutable S3 objects, using only disposable local archive caches.
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { PoolClient } from "pg";
@@ -8,6 +8,7 @@ import { transaction } from "../db/database.js";
 import { HttpError, Repository } from "../db/repository.js";
 import { ObjectStorage } from "../storage/s3.js";
 import { fileHash, type Checkpoint, type SavedState, type SessionPersistence } from "./store.js";
+import { Budgets } from "../quotas/budgets.js";
 
 export class PostgresSessionStore implements SessionPersistence {
   private closed = false;
@@ -96,6 +97,9 @@ export class PostgresSessionStore implements SessionPersistence {
     let publicationAttempted = false;
     try {
       await saveWorkspace(file);
+      const budgets = new Budgets(this.repository.pool);
+      await budgets.storage(this.client, this.state.id, workspaceKey, (await stat(file)).size);
+      await budgets.storage(this.client, this.state.id, historyKey, Buffer.byteLength(history));
       const checkpoint: Checkpoint = { id, reason, createdAt: new Date().toISOString(), workspaceHash: await fileHash(file),
         historyHash: createHash("sha256").update(history).digest("hex") };
       await this.objects.putFile(workspaceKey, file); uploaded.push(workspaceKey);
@@ -138,6 +142,7 @@ export class PostgresSessionStore implements SessionPersistence {
     const run = this.state.lastRun;
     if (!run) return;
     const key = `${this.prefix()}runs/${run.id}/${randomUUID()}.jsonl`;
+    await new Budgets(this.repository.pool).storage(this.client, this.state.id, key, Buffer.byteLength(history));
     await this.objects.putText(key, history);
     const result = await transaction(this.client, async () => {
       await this.verifyFence();

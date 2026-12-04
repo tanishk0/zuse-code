@@ -20,7 +20,7 @@ async function main() {
     try { await app.close(); } finally { objects.close(); await pool.end(); }
   };
   try {
-    const migration = await pool.query("SELECT 1 FROM schema_migrations WHERE name='002_durable_runs.sql'");
+    const migration = await pool.query("SELECT 1 FROM schema_migrations WHERE name='003_quotas.sql'");
     if (!migration.rowCount) throw new Error("Apply database migrations before starting the API.");
     await objects.ready();
     await repository.user(settings.owner);

@@ -18,13 +18,14 @@ import { PostgresSessionStore } from "../../src/sessions/postgres-store.js";
 import type { AgentConfig } from "../../src/config.js";
 import { AgentWorker } from "../../src/jobs/worker.js";
 import { jobSettings } from "../../src/jobs/config.js";
+import { inventoryStorage } from "../../src/quotas/inventory.js";
 
 function reply(res: ServerResponse, tool?: { name: string; args: object }, text = "Task complete.") {
   const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: `call-${randomUUID()}`, type: "function",
     function: { name: tool.name, arguments: JSON.stringify(tool.args) } }] } : { role: "assistant", content: text };
   res.writeHead(200, { "content-type": "text/event-stream" });
   res.end(`data: ${JSON.stringify({ id: "test-reply", model: "test", choices: [{ index: 0, delta,
-    finish_reason: tool ? "tool_calls" : "stop" }] })}\n\ndata: [DONE]\n\n`);
+    finish_reason: tool ? "tool_calls" : "stop" }], usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } })}\n\ndata: [DONE]\n\n`);
 }
 
 test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores without local authoritative files", { timeout: 180000 }, async () => {
@@ -73,10 +74,11 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
   const sessionIds: string[] = [];
   try {
     await migrate(pool); await migrate(pool); await objects.initialize();
-    assert.equal((await pool.query("SELECT count(*) FROM schema_migrations")).rows[0].count, "2");
+    assert.equal((await pool.query("SELECT count(*) FROM schema_migrations")).rows[0].count, "3");
     await repository.user(owner); await repository.user(other);
     await worker.start();
     assert.equal((await app.inject({ url: "/sessions" })).statusCode, 401);
+    assert.equal((await app.inject({ url: "/usage" })).statusCode, 401);
     assert.equal((await app.inject({ url: "/readyz" })).statusCode, 200);
     assert.equal((await app.inject({ method: "POST", url: "/sessions", headers, payload: { workspace: "../../secrets" } })).statusCode, 400);
     assert.equal((await app.inject({ method: "POST", url: "/sessions", headers, payload: { workspace: "fixture", owner_id: other } })).statusCode, 400);
@@ -96,6 +98,14 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
     await waitForRun(run);
     const result = await app.inject({ url: `/runs/${run}`, headers });
     assert.equal(result.json().status, "completed", result.body);
+    const usage = (await app.inject({ url: "/usage", headers })).json();
+    assert.equal(usage.tokens.hourly, 240);
+    assert.ok(usage.storedBytes > 0);
+    assert.equal((await app.inject({ url: "/usage", headers: otherHeaders })).json().tokens.hourly, 0);
+    const legacyKey = `sessions/${id}/legacy.jsonl`;
+    await objects.putText(legacyKey, "old data");
+    assert.equal(await inventoryStorage(pool, objects), 1);
+    assert.equal(await inventoryStorage(pool, objects), 0);
     assert.equal((await app.inject({ url: `/runs/${run}`, headers: otherHeaders })).statusCode, 404);
     assert.equal((await app.inject({ method: "POST", url: `/runs/${run}/cancel`, headers: otherHeaders })).statusCode, 404);
     const events = (await app.inject({ url: `/runs/${run}/events`, headers })).json() as Array<{ sequence: string; type: string }>;
