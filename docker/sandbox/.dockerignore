@@ -5,3 +5,4 @@
 !package-lock.json
 !executor.ts
 !cleanup.ts
+!github-import.ts

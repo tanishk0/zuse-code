@@ -74,7 +74,7 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
   const sessionIds: string[] = [];
   try {
     await migrate(pool); await migrate(pool); await objects.initialize();
-    assert.equal((await pool.query("SELECT count(*) FROM schema_migrations")).rows[0].count, "3");
+    assert.equal((await pool.query("SELECT count(*) FROM schema_migrations")).rows[0].count, "4");
     await repository.user(owner); await repository.user(other);
     await worker.start();
     assert.equal((await app.inject({ url: "/sessions" })).statusCode, 401);

@@ -11,6 +11,7 @@ async function main() {
   try { existing = await readFile(".env", "utf8"); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   const defaults: Record<string, string> = {
+    ZUSE_AUTH_MODE: "development", ZUSE_TOKEN_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
     DATABASE_URL: "postgresql://zuse:zuse-local-development@127.0.0.1:54329/zuse",
     REDIS_URL: "redis://127.0.0.1:63799",
     ZUSE_S3_ENDPOINT: "http://127.0.0.1:9000", ZUSE_S3_REGION: "us-east-1", ZUSE_S3_BUCKET: "zuse-checkpoints",

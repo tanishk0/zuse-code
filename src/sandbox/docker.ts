@@ -54,21 +54,25 @@ export class DockerSandbox {
     this.name = sessionId ? `zuse-session-${sessionId}${executionToken ? `-${executionToken}` : ""}` : `zuse-${randomUUID()}`;
   }
 
-  static async create(workspace: string | undefined, options: { toolTimeoutMs?: number; sessionId?: string; archive?: string; executionToken?: string } = {}) {
-    if (!workspace && !options.archive) throw new Error("A workspace or checkpoint archive is required.");
+  static async create(workspace: string | undefined, options: { toolTimeoutMs?: number; sessionId?: string; archive?: string; executionToken?: string; empty?: boolean; githubImporter?: boolean; ephemeral?: boolean } = {}) {
+    if (!workspace && !options.archive && !options.empty) throw new Error("A workspace or checkpoint archive is required.");
+    if (options.githubImporter && (!options.empty || workspace || options.archive || options.sessionId || options.executionToken)) throw new Error("GitHub importers must be empty disposable containers.");
     const files = workspace ? await importFiles(workspace) : [];
     const timeout = options.toolTimeoutMs ?? 30000;
     if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 120000) throw new Error("Tool timeout must be 1–120000 ms.");
     const sandbox = new DockerSandbox(timeout, options.sessionId, options.executionToken);
     try {
       await dockerCommand(["run", "-d", "--name", sandbox.name, "--label", "zuse.managed=phase2",
+        ...(options.githubImporter || options.ephemeral ? ["--rm", "--label", `zuse.role=${options.githubImporter ? "github-import" : "review"}`] : []),
         ...(options.sessionId ? ["--label", `zuse.session=${options.sessionId}`] : []),
         ...(options.executionToken ? ["--label", `zuse.execution=${options.executionToken}`] : []),
         "--pull=never", "--user", "1000:1000", "--read-only", "--cap-drop=ALL",
-        "--security-opt=no-new-privileges", "--network=none", "--cpus=1",
+        "--security-opt=no-new-privileges", options.githubImporter ? "--network=bridge" : "--network=none", "--cpus=1",
         "--memory=512m", "--memory-swap=512m", "--pids-limit=128",
+        "--ulimit", "core=0",
         "--tmpfs", "/workspace:rw,exec,nosuid,nodev,size=256m,uid=1000,gid=1000,mode=0700",
-        "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m,mode=1777", SANDBOX_IMAGE]);
+        "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m,mode=1777", SANDBOX_IMAGE,
+        ...(options.githubImporter || options.ephemeral ? ["sleep", "180"] : [])]);
       if (options.archive) await transferArchive(sandbox.name, options.archive, "restore");
       else await sandbox.request({ operation: "seed", files });
       return sandbox;

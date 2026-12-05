@@ -6,6 +6,7 @@ import type { AgentEvent } from "../events.js";
 import { transaction } from "./database.js";
 import { lockQuota } from "../quotas/budgets.js";
 import { quotaSettings } from "../quotas/config.js";
+import type { RepositorySource } from "../github/repositories.js";
 
 export class HttpError extends Error {
   constructor(readonly statusCode: number, message: string) { super(message); }
@@ -15,7 +16,7 @@ export class Repository {
   async user(id: string, subject = `development:${id}`) {
     await this.pool.query("INSERT INTO users(id,auth_subject) VALUES($1,$2) ON CONFLICT(id) DO NOTHING", [id, subject]);
   }
-  async create(owner: string, workspace: string, title: string, config: Omit<AgentConfig, "apiKey"> & { apiKey?: string }) {
+  async create(owner: string, workspace: string, title: string, config: Omit<AgentConfig, "apiKey"> & { apiKey?: string }, source?: RepositorySource) {
     const { apiKey: _key, ...model } = config;
     const client = await this.pool.connect();
     try { return await transaction(client, async () => {
@@ -26,8 +27,9 @@ export class Repository {
       const busy = (await client.query(`SELECT (SELECT count(*) FROM runs WHERE status='running')+
         (SELECT count(*) FROM sessions WHERE status='initializing') AS total`)).rows[0].total;
       if (Number(busy) >= limits.globalRuns) throw new HttpError(429, "Deployment sandbox capacity is busy; try again shortly.");
-      return (await client.query("INSERT INTO sessions(id,owner_id,title,workspace_ref,model_config) VALUES($1,$2,$3,$4,$5) RETURNING *",
-        [randomUUID(), owner, title, workspace, model])).rows[0];
+      const id = randomUUID();
+      return (await client.query("INSERT INTO sessions(id,owner_id,title,workspace_ref,model_config,repository) VALUES($1,$2,$3,$4,$5,$6) RETURNING *",
+        [id, owner, title, workspace, model, source ? { ...source, taskBranch: `zuse/${id}` } : null])).rows[0];
     }); } finally { client.release(); }
   }
   async session(id: string, owner: string, includeDeleted = false) {
@@ -50,7 +52,7 @@ export class Repository {
   }
   async runs(session: string, owner: string) {
     await this.session(session, owner);
-    return (await this.pool.query("SELECT * FROM runs WHERE session_id=$1 ORDER BY created_at ASC LIMIT 100", [session])).rows;
+    return (await this.pool.query("SELECT * FROM (SELECT * FROM runs WHERE session_id=$1 ORDER BY created_at DESC LIMIT 100) recent ORDER BY created_at ASC", [session])).rows;
   }
   async events(run: string, owner: string, after = 0) {
     await this.run(run, owner);

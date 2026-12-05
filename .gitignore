@@ -6,3 +6,8 @@ dist/
 !.env.example
 .zuse/
 *.log
+web/dist/
+test-results/
+playwright-report/
+# GitHub App signing keys stay outside version control.
+*.pem
