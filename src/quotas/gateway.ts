@@ -4,10 +4,12 @@ import { openAICompletionsApi } from "@earendil-works/pi-ai/compat";
 import type { AgentConfig } from "../config.js";
 import { HttpError } from "../db/repository.js";
 import { Budgets } from "./budgets.js";
+import { modelRequest } from "./request.js";
 
 export function modelGateway(budgets: Budgets, config: AgentConfig, run: string, fence: string): StreamFunction {
   return (requested, context, options) => lazyStream(requested, async () => {
     let reservation: string | undefined;
+    let request: ReturnType<typeof modelRequest> | undefined;
     try {
       if (requested.id !== config.model || requested.baseUrl !== config.baseUrl || requested.api !== "openai-completions")
         throw new HttpError(403, "Selected model is not enabled by this deployment.");
@@ -15,12 +17,15 @@ export function modelGateway(budgets: Budgets, config: AgentConfig, run: string,
       if (Buffer.byteLength(JSON.stringify(context)) > 2 * 1024 * 1024) throw new HttpError(413, "Model context exceeds the gateway payload limit.");
       // Reserve a complete context window: no unverified tokenizer estimate can under-reserve the request.
       reservation = await budgets.reserve(run, fence, config.model, config.contextWindow);
-      const signal = AbortSignal.any([AbortSignal.timeout(budgets.limits.requestTimeoutMs), ...(options?.signal ? [options.signal] : [])]);
+      request = modelRequest(budgets.limits.requestIdleTimeoutMs, options?.signal);
+      const signal = request.signal;
+      const transport = request;
       let sent = false;
       const upstream = openAICompletionsApi().streamSimple({ ...requested, baseUrl: config.baseUrl,
         contextWindow: config.contextWindow, maxTokens: config.maxTokens }, context, {
         apiKey: config.apiKey, signal, maxTokens: config.maxTokens, maxRetries: 0,
-        timeoutMs: budgets.limits.requestTimeoutMs,
+        // Header-only fallback stays behind our watchdog so inactivity gets an accurate error.
+        timeoutMs: budgets.limits.requestIdleTimeoutMs + 30000,
         onPayload: (payload) => {
           const body = payload as { messages: unknown[]; tools?: unknown[] };
           // UTF-8 bytes overestimate text tokens; add explicit headroom for chat/template framing.
@@ -28,11 +33,21 @@ export function modelGateway(budgets: Budgets, config: AgentConfig, run: string,
           if (bound + config.maxTokens > config.contextWindow)
             throw new Error("Context exceeds the conservative gateway input bound; reduce the instruction/context or increase the configured context window and allowance.");
         },
-        fetch: async (...args) => { sent = true; return fetch(...args); },
+        fetch: async (...args) => { sent = true; return transport.fetch(...args); },
       });
       const id = reservation;
       return (async function* (): AsyncGenerator<AssistantMessageEvent> {
         let settled = false;
+        let renewing = false, leaseLost = false;
+        let renewal: Promise<void> = Promise.resolve();
+        const heartbeat = setInterval(() => {
+          if (renewing || settled) return;
+          renewing = true;
+          renewal = budgets.renew(id, run, fence).then((owned) => {
+            if (!owned && !settled) { leaseLost = true; transport.abort(); }
+          }).catch(() => { if (!settled) { leaseLost = true; transport.abort(); } })
+            .finally(() => { renewing = false; });
+        }, Math.max(50, Math.min(10000, Math.floor(budgets.limits.requestIdleTimeoutMs / 3))));
         try {
           for await (const event of upstream) {
             if (event.type === "done" || event.type === "error") {
@@ -41,7 +56,11 @@ export function modelGateway(budgets: Budgets, config: AgentConfig, run: string,
               const reported = event.type === "done" && message.usage.totalTokens > 0 ? message.usage.totalTokens : undefined;
               await budgets.settle(id, sent ? reported : 0);
               settled = true;
-              if (event.type === "error") message.errorMessage = sent
+              if (event.type === "error") message.errorMessage = leaseLost
+                ? "Model reservation lease lost; execution stopped without replaying tools. Saved work remains available."
+                : transport.timeout
+                ? "Model request timed out: no stream data arrived within the inactivity limit. Saved work remains available; send a follow-up to continue."
+                : sent
                 ? "Model request failed or was interrupted; uncertain usage remains reserved."
                 : "Model context or request setup exceeded gateway constraints; no upstream request was sent.";
             }
@@ -50,10 +69,14 @@ export function modelGateway(budgets: Budgets, config: AgentConfig, run: string,
         } catch {
           throw new Error("Model gateway could not commit usage; the conservative reservation is retained.");
         } finally {
+          clearInterval(heartbeat);
+          transport.dispose();
+          await renewal;
           if (!settled) await budgets.settle(id).catch(() => {});
         }
       })();
     } catch (error) {
+      request?.dispose();
       if (reservation) await budgets.settle(reservation).catch(() => {});
       throw new Error(error instanceof HttpError ? error.message : "Model gateway unavailable; no further model calls were admitted.");
     }
