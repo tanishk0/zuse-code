@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 export interface DockerCommandOptions {
   input?: string;
   signal?: AbortSignal;
+  /** Zero disables the timer for active tool execution; lifecycle calls remain bounded by default. */
   timeoutMs?: number;
   maxBytes?: number;
   onStdout?: (chunk: string) => void;
@@ -20,7 +21,7 @@ export function dockerCommand(args: string[], options: DockerCommandOptions = {}
     let failure: Error | undefined;
     const fail = (error: Error) => { failure ??= error; child.kill(); };
     const abort = () => fail(new Error("Docker operation cancelled."));
-    const timer = setTimeout(() => fail(new Error("Docker operation timed out.")), options.timeoutMs ?? 30000);
+    const timer = options.timeoutMs === 0 ? undefined : setTimeout(() => fail(new Error("Docker operation timed out.")), options.timeoutMs ?? 30000);
     options.signal?.addEventListener("abort", abort, { once: true });
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");

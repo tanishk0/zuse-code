@@ -58,8 +58,8 @@ export class DockerSandbox {
     if (!workspace && !options.archive && !options.empty) throw new Error("A workspace or checkpoint archive is required.");
     if (options.githubImporter && (!options.empty || workspace || options.archive || options.sessionId || options.executionToken)) throw new Error("GitHub importers must be empty disposable containers.");
     const files = workspace ? await importFiles(workspace) : [];
-    const timeout = options.toolTimeoutMs ?? 30000;
-    if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 120000) throw new Error("Tool timeout must be 1–120000 ms.");
+    const timeout = options.toolTimeoutMs ?? 0;
+    if (!Number.isSafeInteger(timeout) || timeout < 0 || timeout > 120000) throw new Error("Tool timeout must be 0–120000 ms (zero disables it).");
     const sandbox = new DockerSandbox(timeout, options.sessionId, options.executionToken);
     try {
       await dockerCommand(["run", "-d", "--name", sandbox.name, "--label", "zuse.managed=phase2",
@@ -137,14 +137,14 @@ export class DockerSandbox {
     };
     const abort = () => stop("Sandbox tool cancelled.");
     signal?.addEventListener("abort", abort, { once: true });
-    const timer = setTimeout(() => stop("Sandbox tool timed out."), this.toolTimeoutMs);
+    const timer = this.toolTimeoutMs > 0 ? setTimeout(() => stop("Sandbox tool timed out."), this.toolTimeoutMs) : undefined;
     let pending = "";
     let result: ToolResult | undefined;
     let remoteError: string | undefined;
     try {
       await dockerCommand(["exec", "-i", "--user", "1000:1000", "--workdir", "/workspace",
         this.name, "node", "/opt/zuse-tools/executor.ts"], {
-        input: JSON.stringify(payload), signal: transport.signal, timeoutMs: this.toolTimeoutMs + 15000,
+        input: JSON.stringify(payload), signal: transport.signal, timeoutMs: this.toolTimeoutMs > 0 ? this.toolTimeoutMs + 15000 : 0,
         onStdout: (chunk) => {
           pending += chunk;
           let newline: number;

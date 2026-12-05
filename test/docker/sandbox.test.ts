@@ -91,6 +91,23 @@ test("cancellation and tool deadlines kill commands and leave the workspace usab
   }
 });
 
+test("quiet commands run beyond the former default tool deadline until explicitly stopped", { timeout: 70000 }, async () => {
+  const directory = await fixture();
+  const sandbox = await DockerSandbox.create(directory);
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let started = 0;
+  try {
+    await assert.rejects(sandbox.execute("bash", { command: "echo quiet-command-ready; sleep 60" }, controller.signal, (partial) => {
+      if (!started && text(partial).includes("quiet-command-ready")) {
+        started = Date.now(); timer = setTimeout(() => controller.abort(), 31000);
+      }
+    }), /cancelled/);
+    assert.ok(started > 0 && Date.now() - started >= 30000);
+    assert.match(text(await sandbox.execute("bash", { command: "echo workspace-still-usable" })), /workspace-still-usable/);
+  } finally { clearTimeout(timer); await sandbox.dispose(); await rm(directory, { recursive: true, force: true }); }
+});
+
 test("real Pi agent outside Docker fixes and checks code inside Docker", { timeout: 60000 }, async () => {
   const directory = await fixture();
   let sandbox: DockerSandbox | undefined;
