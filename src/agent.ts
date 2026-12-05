@@ -106,13 +106,16 @@ export async function createMinimalAgent(config: AgentConfig, workspace: string,
       const onAbort = () => stop("cancelled");
       const unsubscribe = session.subscribe((event) => {
         if (event.type === "message_end" && event.message.role === "assistant" &&
-            event.message.stopReason === "error") {
+            (event.message.stopReason === "error" ||
+              (event.message.stopReason === "aborted" && !stopped && !extras.shouldPause?.()))) {
           error = event.message.errorMessage ?? "Model request failed.";
+          if (error.startsWith("Model request timed out:")) stopped = "timed_out";
         }
+        if (event.type === "message_end" && event.message.role === "assistant" && event.message.stopReason === "length")
+          error = "Model output limit reached before the response finished. Saved work remains available; send a follow-up to continue.";
         const mapped = mapPiEvent(event);
         if (mapped) emit(mapped);
       });
-      const timeout = setTimeout(() => stop("timed_out"), config.timeoutMs);
       signal?.addEventListener("abort", onAbort, { once: true });
       try {
         emit({ type: "run.started" });
@@ -121,13 +124,12 @@ export async function createMinimalAgent(config: AgentConfig, workspace: string,
       } catch (cause) {
         error = cause instanceof Error ? cause.message : "Agent run failed.";
       } finally {
-        clearTimeout(timeout);
         signal?.removeEventListener("abort", onAbort);
         unsubscribe();
         active = false;
       }
       const status = stopped ?? (error ? "failed" : extras.shouldPause?.() ? "waiting_for_user" : "completed");
-      emit({ type: "run.finished", status, ...(error && !stopped ? { error } : {}) });
+      emit({ type: "run.finished", status, ...(error && stopped !== "cancelled" ? { error } : {}) });
       return status;
     },
     dispose() {

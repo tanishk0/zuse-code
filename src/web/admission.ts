@@ -9,7 +9,7 @@ export async function admitWeb(pool: Pool, run: string, fence: string, kind: "se
   try { await transaction(client, async () => {
     await lockQuota(client);
     const row = (await client.query(`SELECT s.owner_id FROM runs r JOIN sessions s ON s.id=r.session_id WHERE r.id=$1 AND r.lease_token=$2
-      AND r.status='running' AND NOT r.cancel_requested AND r.lease_expires_at>clock_timestamp() AND r.deadline_at>clock_timestamp()`, [run, fence])).rows[0];
+      AND r.status='running' AND NOT r.cancel_requested AND r.lease_expires_at>clock_timestamp()`, [run, fence])).rows[0];
     if (!row) throw new Error("Web tool no longer owns a live run.");
     const counts = (await client.query(`SELECT count(*) FILTER(WHERE owner_id=$1 AND created_at>clock_timestamp()-interval '1 hour')::int AS hourly,
       count(*) FILTER(WHERE created_at>clock_timestamp()-interval '60 seconds')::int AS recent,

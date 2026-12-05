@@ -166,17 +166,36 @@ test("a killed worker is fenced and cleaned up without replaying its partial com
   }
 });
 
-test("run deadlines terminate active commands and release the session only after cleanup", { timeout: 60000 }, async () => {
+test("old saved timeouts cannot interrupt active work and no deadline is assigned", { timeout: 60000 }, async () => {
   const h = await harness();
   try {
-    const session = await h.session(5000);
+    const session = await h.session(1000);
+    h.responses.push((res) => reply(res, { name: "bash", args: { command: "sleep 2; echo continued-with-current-deadline" } }), (res) => reply(res));
+    const run = await h.service.start(h.owner, session, "Continue the saved task.");
+    await h.startWorker();
+    const completed = await h.terminal(run);
+    assert.equal(completed.status, "completed", completed.error);
+    assert.equal(completed.deadline_at, null);
+    assert.equal((await h.repository.session(session, h.owner)).model_config.timeoutMs, 1000);
+    assert.match(JSON.stringify(await h.repository.events(run, h.owner)), /continued-with-current-deadline/);
+  } finally { await h.close(); }
+});
+
+test("Stop cancels a quiet active command without relying on a run deadline", { timeout: 60000 }, async () => {
+  const h = await harness();
+  try {
+    h.model.timeoutMs = 1;
+    const session = await h.session(1);
     h.responses.push((res) => reply(res, { name: "bash", args: { command: "echo deadline-ready; sleep 30" } }));
     const run = await h.service.start(h.owner, session, "Run the waiting command.");
     await h.startWorker();
+    await until(async () => (await h.repository.events(run, h.owner)).some((event) => event.type === "tool.started") ? true : undefined);
+    assert.equal((await h.repository.run(run, h.owner)).status, "running");
+    await h.service.cancel(h.owner, run);
     const completed = await h.terminal(run);
-    assert.equal(completed.status, "timed_out");
+    assert.equal(completed.status, "cancelled");
     assert.equal(h.requests(), 1);
-    assert.match(JSON.stringify(await h.repository.events(run, h.owner)), /deadline-ready/);
+    assert.ok((await h.repository.events(run, h.owner)).some((event) => event.type === "tool.started"));
     const { dockerCommand } = await import("../../src/sandbox/process.js");
     await assert.rejects(dockerCommand(["inspect", `zuse-session-${session}-${completed.lease_token}`]), /no such/i);
   } finally { await h.close(); }

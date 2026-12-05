@@ -64,6 +64,7 @@ export class AgentWorker {
         await DockerSandbox.removeSessionContainer(row.session_id, row.lease_token);
         await transaction(store.client, async () => {
           const changed = await store!.client.query(`UPDATE runs SET status='failed',ended_at=now(),lease_expires_at=NULL,
+            compute_ms=LEAST(2147483647,GREATEST(0,ceil(extract(epoch FROM (clock_timestamp()-started_at))*1000)))::integer,
             error='Worker lease expired; interrupted execution was not replayed' WHERE id=$1 AND lease_token=$2
             AND status='running' AND lease_expires_at<clock_timestamp() RETURNING id`, [row.id, row.lease_token]);
           if (!changed.rowCount) return;
@@ -100,7 +101,6 @@ export class AgentWorker {
     let closingStore = false;
     let events: Promise<void> = Promise.resolve();
     const stop = (reason: RunStatus) => { stopReason ??= reason; controller.abort(); };
-    const deadline = setTimeout(() => stop("timed_out"), Math.max(1, new Date(claimed.deadline_at).getTime() - Date.now()));
     const heartbeat = setInterval(() => {
       if (polling) return; polling = true;
       void (async () => {
@@ -108,7 +108,6 @@ export class AgentWorker {
         const lease = await renewRun(this.repository, id, token, this.settings.leaseMs);
         if (!lease) throw new Error("Lease lost.");
         if (lease.cancel_requested) stop("cancelled");
-        if (new Date(lease.deadline_at).getTime() <= Date.now()) stop("timed_out");
       })().catch(() => { lost = true; store.fenceOut(); stop("failed"); }).finally(() => { polling = false; });
     }, 500);
     const append = (event: AgentEvent) => {
@@ -155,7 +154,7 @@ export class AgentWorker {
       try {
         if (!lost && cleaned) await finishRun(this.repository, id, token, stopReason ?? status, failure);
       } finally {
-        clearTimeout(deadline); clearInterval(heartbeat); this.controllers.delete(id);
+        clearInterval(heartbeat); this.controllers.delete(id);
         await store.close().catch(() => {});
       }
     }

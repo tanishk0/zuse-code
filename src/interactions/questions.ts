@@ -10,7 +10,7 @@ export async function prepareQuestion(repository: Repository, run: string, fence
   const client = await repository.pool.connect();
   try { return await transaction(client, async () => {
     const owned = await client.query(`SELECT id FROM runs WHERE id=$1 AND lease_token=$2 AND status='running'
-      AND NOT cancel_requested AND lease_expires_at>clock_timestamp() AND deadline_at>clock_timestamp() FOR UPDATE`, [run, fence]);
+      AND NOT cancel_requested AND lease_expires_at>clock_timestamp() FOR UPDATE`, [run, fence]);
     if (!owned.rowCount) throw new Error("The run no longer owns permission to ask a question.");
     const result = (await client.query(`INSERT INTO user_questions(id,run_id,tool_call_id,question,options) VALUES($1,$2,$3,$4,$5)
       ON CONFLICT(run_id) DO UPDATE SET run_id=EXCLUDED.run_id RETURNING id,question,options`, [randomUUID(), run, call, question, JSON.stringify(options)])).rows[0];

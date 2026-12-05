@@ -44,21 +44,10 @@ export async function claimRun(store: PostgresSessionStore, id: string, worker: 
       (SELECT count(*) FROM sessions WHERE status='initializing')+
       2*(SELECT count(*) FROM review_builds WHERE active AND expires_at>clock_timestamp()) AS total`)).rows[0].total;
     if (Number(busy) >= limits.globalRuns) throw new HttpError(503, "Deployment sandbox capacity is busy; run remains queued.");
-    const duration = Math.min(store.state.model.timeoutMs, limits.runMs);
-    const usage = (await store.client.query(`SELECT
-      COALESCE(sum(r.compute_ms) FILTER(WHERE r.started_at>=date_trunc('hour',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),0)::float8 AS hourly,
-      COALESCE(sum(r.compute_ms) FILTER(WHERE r.started_at>=date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),0)::float8 AS daily
-      FROM runs r JOIN sessions s ON s.id=r.session_id WHERE s.owner_id=(SELECT owner_id FROM sessions WHERE id=$1)`, [store.state.id])).rows[0];
-    if (usage.hourly + duration > limits.hourlyComputeMs || usage.daily + duration > limits.dailyComputeMs) {
-      const error = "Compute allowance is insufficient for this run. Check /usage for UTC reset times.";
-      await store.client.query("UPDATE runs SET status='failed',ended_at=now(),error=$2 WHERE id=$1 AND status='queued'", [id, error]);
-      await store.client.query("INSERT INTO events(run_id,type,payload) VALUES($1,'run.finished',$2)", [id, { type: "run.finished", status: "failed", error }]);
-      return { rows: [] };
-    }
     return store.client.query(`UPDATE runs SET status='running',started_at=now(),worker_id=$2,lease_token=$3,
     execution_host=$4,heartbeat_at=now(),lease_expires_at=now()+$5*interval '1 millisecond',
-    deadline_at=now()+$6*interval '1 millisecond',compute_ms=$6 WHERE id=$1 AND session_id=$7 AND status='queued' AND NOT cancel_requested RETURNING *`,
-    [id, worker, token, host, leaseMs, duration, store.state.id]);
+    deadline_at=NULL,compute_ms=0 WHERE id=$1 AND session_id=$6 AND status='queued' AND NOT cancel_requested RETURNING *`,
+    [id, worker, token, host, leaseMs, store.state.id]);
   });
   if (!result.rows[0]) return undefined;
   store.setFence(id, token);
@@ -66,7 +55,7 @@ export async function claimRun(store: PostgresSessionStore, id: string, worker: 
 }
 export async function renewRun(repository: Repository, run: string, token: string, leaseMs: number) {
   const result = await repository.pool.query(`UPDATE runs SET heartbeat_at=now(),lease_expires_at=now()+$3*interval '1 millisecond'
-    WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_expires_at>clock_timestamp() RETURNING cancel_requested,deadline_at`, [run, token, leaseMs]);
+    WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_expires_at>clock_timestamp() RETURNING cancel_requested`, [run, token, leaseMs]);
   return result.rows[0];
 }
 export async function appendFencedEvent(repository: Repository, id: string, token: string, event: AgentEvent) {
@@ -79,7 +68,7 @@ export async function finishRun(repository: Repository, id: string, token: strin
   try {
     return await transaction(client, async () => {
       const result = await client.query(`UPDATE runs SET status=CASE WHEN cancel_requested THEN 'cancelled' ELSE $3 END,ended_at=now(),error=$4,lease_expires_at=NULL,
-        compute_ms=LEAST(compute_ms,GREATEST(0,ceil(extract(epoch FROM (clock_timestamp()-started_at))*1000))::integer)
+        compute_ms=LEAST(2147483647,GREATEST(0,ceil(extract(epoch FROM (clock_timestamp()-started_at))*1000)))::integer
         WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_expires_at>clock_timestamp() RETURNING id,status`, [id, token, status, error ?? null]);
       if (!result.rowCount) return false;
       const finalStatus = result.rows[0].status as RunStatus;

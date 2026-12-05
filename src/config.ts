@@ -5,7 +5,8 @@ export interface AgentConfig {
   model: string;
   contextWindow: number;
   maxTokens: number;
-  timeoutMs: number;
+  /** Legacy saved-session field; active runs no longer have a wall-clock deadline. */
+  timeoutMs?: number;
 }
 
 function positiveInteger(value: string | undefined, fallback: number, name: string): number {
@@ -36,6 +37,5 @@ export function loadModelSettings(env: NodeJS.ProcessEnv = process.env): Omit<Ag
   if (maxTokens >= contextWindow) throw new Error("Output token limit must be smaller than the context window.");
   return {
     model, baseUrl: endpoint.href.replace(/\/$/, ""), contextWindow, maxTokens,
-    timeoutMs: positiveInteger(env.ZUSE_RUN_TIMEOUT_MS, 120000, "ZUSE_RUN_TIMEOUT_MS"),
   };
 }

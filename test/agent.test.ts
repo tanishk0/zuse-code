@@ -126,10 +126,10 @@ test("cancellation interrupts an active request and rejects overlapping instruct
   } finally { await h.close(); }
 });
 
-test("deadline interrupts a stalled request", { timeout: 15000 }, async () => {
-  const h = await harness(() => {}, 1000);
+test("legacy run-duration settings do not interrupt an active model response", { timeout: 15000 }, async () => {
+  const h = await harness((_body, response) => { setTimeout(() => respond(response, "Finished after the old deadline."), 250); }, 1);
   try {
-    assert.equal(await h.agent.prompt("Wait", () => {}), "timed_out");
+    assert.equal(await h.agent.prompt("Wait", () => {}), "completed");
     assert.equal(h.requests.length, 1);
   }
   finally { await h.close(); }
@@ -165,6 +165,6 @@ test("pre-cancelled instructions never reach the model", { timeout: 15000 }, asy
 test("configuration rejects missing credentials and invalid limits without exposing secrets", () => {
   assert.throws(() => loadConfig({}), /ZUSE_API_KEY/);
   assert.throws(() => loadConfig({ ZUSE_API_KEY: "secret" }), /ZUSE_MODEL/);
-  assert.throws(() => loadConfig({ ZUSE_API_KEY: "secret", ZUSE_MODEL: "model", ZUSE_RUN_TIMEOUT_MS: "0" }), /positive integer/);
+  assert.throws(() => loadConfig({ ZUSE_API_KEY: "secret", ZUSE_MODEL: "model", ZUSE_MAX_OUTPUT_TOKENS: "0" }), /positive integer/);
   assert.throws(() => loadConfig({ ZUSE_API_KEY: "secret", ZUSE_MODEL: "model", ZUSE_BASE_URL: "http://public.example/v1" }), /HTTPS/);
 });
