@@ -7,34 +7,60 @@ import { ObjectStorage } from "../storage/s3.js";
 import { PostgresSessionStore } from "../sessions/postgres-store.js";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { DockerSandbox } from "../sandbox/docker.js";
+import { GitHubRepositories, type RepositorySelection, type RepositorySource } from "../github/repositories.js";
+import { withRepositoryArchive, importRepository, type ImportRepository } from "../github/checkout.js";
+import { answerQuestion, sessionQuestions } from "../interactions/questions.js";
+import { ReviewService } from "../review/service.js";
+import { PublishingService } from "../publishing/service.js";
 
 export class SessionService {
   private closing = false;
+  readonly reviews: ReviewService;
+  readonly publishing: PublishingService;
   constructor(readonly repository: Repository, readonly objects: ObjectStorage, readonly model: Omit<AgentConfig, "apiKey">,
-    readonly workspaces: ReadonlyMap<string, string>) {}
+    readonly workspaces: ReadonlyMap<string, string>, readonly github?: GitHubRepositories, private importer: ImportRepository = importRepository) {
+    this.reviews = new ReviewService(repository, objects);
+    this.publishing = new PublishingService(repository, this.reviews, github);
+  }
   async create(owner: string, workspace: string, title: string) {
     if (this.closing) throw new HttpError(503, "Server is shutting down.");
     const path = this.workspaces.get(workspace);
-    if (!path) throw new HttpError(400, "Unknown trusted workspace. GitHub repositories are added in Phase 7.");
+    if (!path) throw new HttpError(400, "Unknown trusted development workspace.");
     const row = await this.repository.create(owner, workspace, title, this.model);
+    return this.initialize(owner, row.id, () => DockerSandbox.create(path, { sessionId: row.id }));
+  }
+  async createRepository(owner: string, selection: RepositorySelection, title: string) {
+    if (this.closing) throw new HttpError(503, "Server is shutting down.");
+    if (!this.github) throw new HttpError(503, "GitHub integration is not configured.");
+    const { source, token } = await this.github.select(owner, selection);
+    const row = await this.repository.create(owner, `github:${source.fullName}`, title, this.model, source);
+    return this.initialize(owner, row.id, () => withRepositoryArchive(row.repository as RepositorySource, token,
+      (archive) => DockerSandbox.create(undefined, { sessionId: row.id, archive }), this.importer));
+  }
+  private async initialize(owner: string, id: string, provision: () => Promise<DockerSandbox>) {
     let store: PostgresSessionStore | undefined;
     let sandbox: DockerSandbox | undefined;
     try {
-      store = await PostgresSessionStore.open(this.repository, this.objects, row.id, owner);
-      sandbox = await DockerSandbox.create(path, { sessionId: row.id });
+      store = await PostgresSessionStore.open(this.repository, this.objects, id, owner);
+      sandbox = await provision();
       const manager = SessionManager.inMemory(store.directory);
       const history = [manager.getHeader(), ...manager.getEntries()].map((entry) => JSON.stringify(entry)).join("\n") + "\n";
       await store.commit(history, "initial workspace import", (file) => sandbox!.checkpoint(file));
       await sandbox.dispose(); await store.close();
-      return await this.repository.session(row.id, owner);
+      return await this.repository.session(id, owner);
     } catch (error) {
       try { await sandbox?.dispose(); } finally { await store?.close(); }
-      await this.repository.pool.query("UPDATE sessions SET status='failed',updated_at=now() WHERE id=$1", [row.id]);
+      await this.repository.pool.query("UPDATE sessions SET status='failed',updated_at=now() WHERE id=$1", [id]);
       throw error;
     }
   }
   async start(owner: string, id: string, instruction: string) {
     if (this.closing) throw new HttpError(503, "Server is shutting down.");
+    const row = await this.repository.session(id, owner);
+    if (row.repository) {
+      if (!this.github) throw new HttpError(503, "GitHub integration is not configured.");
+      await this.github.recheck(owner, row.repository as RepositorySource);
+    }
     return submitRun(this.repository, owner, id, instruction);
   }
   async history(owner: string, id: string) {
@@ -61,14 +87,29 @@ export class SessionService {
   async cancel(owner: string, run: string) {
     await this.repository.requestCancel(run, owner);
   }
+  questions(owner: string, session: string) { return sessionQuestions(this.repository, owner, session); }
+  async answer(owner: string, question: string, answer: string) {
+    if (this.closing) throw new HttpError(503, "Server is shutting down.");
+    const row = (await this.repository.pool.query(`SELECT r.session_id FROM user_questions q JOIN runs r ON r.id=q.run_id JOIN sessions s ON s.id=r.session_id
+      WHERE q.id=$1 AND s.owner_id=$2 AND s.status='ready'`, [question, owner])).rows[0];
+    if (!row) throw new HttpError(404, "Question not found.");
+    const session = await this.repository.session(row.session_id, owner);
+    if (session.repository) {
+      if (!this.github) throw new HttpError(503, "GitHub integration is not configured.");
+      await this.github.recheck(owner, session.repository as RepositorySource);
+    }
+    return answerQuestion(this.repository, owner, question, answer);
+  }
   async remove(owner: string, id: string) {
     await this.repository.session(id, owner, true);
     const store = await PostgresSessionStore.open(this.repository, this.objects, id, owner, true);
     try {
       await transaction(store.client, async () => {
         await store.client.query("SELECT id FROM sessions WHERE id=$1 FOR UPDATE", [id]);
-        const active = await store.client.query("SELECT id FROM runs WHERE session_id=$1 AND status IN ('queued','running')", [id]);
+        const active = await store.client.query("SELECT id FROM runs WHERE session_id=$1 AND status IN ('queued','running','waiting_for_user')", [id]);
         if (active.rowCount) throw new HttpError(409, "Cancel the active run before deleting its session.");
+        if ((await store.client.query("SELECT 1 FROM publications WHERE session_id=$1 AND status IN ('queued','running')", [id])).rowCount)
+          throw new HttpError(409, "Wait for approved publishing to finish before deleting this session.");
         await DockerSandbox.removeSessionContainer(id);
         await store.client.query("UPDATE sessions SET status='deleted',updated_at=now() WHERE id=$1", [id]);
       });

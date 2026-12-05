@@ -25,7 +25,8 @@ export class Repository {
       const count = (await client.query("SELECT count(*) FROM sessions WHERE owner_id=$1 AND status!='deleted'", [owner])).rows[0].count;
       if (Number(count) >= limits.savedWorkspaces) throw new HttpError(429, "Saved workspace allowance exhausted; delete an unused session.");
       const busy = (await client.query(`SELECT (SELECT count(*) FROM runs WHERE status='running')+
-        (SELECT count(*) FROM sessions WHERE status='initializing') AS total`)).rows[0].total;
+        (SELECT count(*) FROM sessions WHERE status='initializing')+
+        2*(SELECT count(*) FROM review_builds WHERE active AND expires_at>clock_timestamp()) AS total`)).rows[0].total;
       if (Number(busy) >= limits.globalRuns) throw new HttpError(429, "Deployment sandbox capacity is busy; try again shortly.");
       const id = randomUUID();
       return (await client.query("INSERT INTO sessions(id,owner_id,title,workspace_ref,model_config,repository) VALUES($1,$2,$3,$4,$5,$6) RETURNING *",

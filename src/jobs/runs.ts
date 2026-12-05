@@ -41,7 +41,8 @@ export async function claimRun(store: PostgresSessionStore, id: string, worker: 
     if (!ready) return { rows: [] };
     const limits = quotaSettings();
     const busy = (await store.client.query(`SELECT (SELECT count(*) FROM runs WHERE status='running')+
-      (SELECT count(*) FROM sessions WHERE status='initializing') AS total`)).rows[0].total;
+      (SELECT count(*) FROM sessions WHERE status='initializing')+
+      2*(SELECT count(*) FROM review_builds WHERE active AND expires_at>clock_timestamp()) AS total`)).rows[0].total;
     if (Number(busy) >= limits.globalRuns) throw new HttpError(503, "Deployment sandbox capacity is busy; run remains queued.");
     const duration = Math.min(store.state.model.timeoutMs, limits.runMs);
     const usage = (await store.client.query(`SELECT

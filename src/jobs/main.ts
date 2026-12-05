@@ -5,21 +5,26 @@ import { Repository } from "../db/repository.js";
 import { ObjectStorage, storageOptions } from "../storage/s3.js";
 import { jobSettings } from "./config.js";
 import { AgentWorker } from "./worker.js";
+import { githubRuntime } from "../github/runtime.js";
+import { ReviewService } from "../review/service.js";
+import { PublishingWorker } from "../publishing/worker.js";
 
 async function main() {
   const pool = database();
   const objects = new ObjectStorage(storageOptions());
-  const worker = new AgentWorker(new Repository(pool), objects, loadConfig(), jobSettings(), (message) => console.log(message));
+  const github = await githubRuntime(pool);
+  const worker = new AgentWorker(new Repository(pool), objects, loadConfig(), jobSettings(), (message) => console.log(message), github?.repositories);
+  const publisher = new PublishingWorker(worker.repository, new ReviewService(worker.repository, objects), worker.settings, github?.repositories);
   let stopping = false;
   const stop = async () => {
     if (stopping) return; stopping = true;
-    try { await worker.close(); } finally { objects.close(); await pool.end(); }
+    try { await Promise.all([worker.close(), publisher.close()]); } finally { objects.close(); await pool.end(); }
   };
   try {
-    const migration = await pool.query("SELECT 1 FROM schema_migrations WHERE name='003_quotas.sql'");
+    const migration = await pool.query("SELECT 1 FROM schema_migrations WHERE name='006_publishing.sql'");
     if (!migration.rowCount) throw new Error("Apply migrations before starting the worker.");
-    await objects.ready(); await worker.start();
-    console.log(`Agent worker ${worker.id} ready; execution host ${worker.settings.executionHost}.`);
+    await objects.ready(); await worker.start(); await publisher.start();
+    console.log(`Agent worker ${worker.id} and publishing queue ready; execution host ${worker.settings.executionHost}.`);
     process.once("SIGINT", () => { void stop().catch(() => { process.exitCode = 1; }); });
     process.once("SIGTERM", () => { void stop().catch(() => { process.exitCode = 1; }); });
   } catch (error) { await stop(); throw error; }

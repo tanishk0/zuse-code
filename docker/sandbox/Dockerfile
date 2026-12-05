@@ -8,7 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends bash git ripgre
 WORKDIR /opt/zuse-tools
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
-COPY executor.ts cleanup.ts github-import.ts ./
+COPY executor.ts cleanup.ts github-import.ts review.ts ./
 
 ENV HOME=/tmp PI_OFFLINE=1
 USER 1000:1000

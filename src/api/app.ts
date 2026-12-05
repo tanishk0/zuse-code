@@ -1,30 +1,67 @@
-// Defines validated, owner-scoped session/run HTTP routes; development bearer identities precede GitHub OAuth.
+// Defines owner-scoped session/run APIs, GitHub browser login and repository discovery with CSRF protection.
 import { timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyRequest } from "fastify";
 import { HttpError } from "../db/repository.js";
 import { UUID_PATTERN } from "./config.js";
 import { SessionService } from "./service.js";
 import { Budgets } from "../quotas/budgets.js";
+import { GitHubAuth, readCookie } from "../github/auth.js";
+import { runStreams } from "./stream.js";
 
-export function createApp(service: SessionService, identities: ReadonlyMap<string, string>) {
+export function createApp(service: SessionService, identities: ReadonlyMap<string, string>, github?: GitHubAuth) {
   const app = Fastify({ logger: false, bodyLimit: 65536,
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false } } });
   const owners = new WeakMap<FastifyRequest, string>();
+  const stream = runStreams(app, service.repository);
   const owner = (request: FastifyRequest) => {
     const id = owners.get(request); if (!id) throw new HttpError(401, "Authentication required."); return id;
   };
   const params = { type: "object", required: ["id"], additionalProperties: false,
     properties: { id: { type: "string", pattern: UUID_PATTERN } } };
   app.addHook("onRequest", async (request, reply) => {
-    if (request.url === "/healthz" || request.url === "/readyz") return;
+    reply.header("cache-control", "no-store").header("referrer-policy", "no-referrer");
+    const path = request.url.split("?")[0];
+    if (["/", "/healthz", "/readyz", "/auth/config", "/auth/github/login", "/auth/github/callback"].includes(path!) ||
+        (request.method === "GET" && (/^\/assets\//.test(path!) || /^\/chat\/[^/]+$/.test(path!)))) return;
     const token = request.headers.authorization?.match(/^Bearer (.+)$/)?.[1] ?? "";
     let user: string | undefined;
     for (const [expected, id] of identities) {
       const a = Buffer.from(token), b = Buffer.from(expected);
       if (a.length === b.length && timingSafeEqual(a, b)) user = id;
     }
+    if (!user && github && !request.headers.authorization) {
+      user = await github.identity(request.headers.cookie);
+      if (user && !["GET", "HEAD", "OPTIONS"].includes(request.method) && request.headers.origin !== github.client.settings.origin)
+        throw new HttpError(403, "A same-origin request is required for this operation.");
+    }
     if (!user) return reply.code(401).send({ error: "Authentication required." });
     owners.set(request, user);
+  });
+  app.get("/auth/github/login", async (_request, reply) => {
+    if (!github) throw new HttpError(503, "GitHub login is not configured.");
+    const login = await github.begin(); return reply.header("set-cookie", login.cookie).redirect(login.url);
+  });
+  app.get<{ Querystring: { code?: string; state?: string; error?: string } }>("/auth/github/callback", { schema: { querystring: {
+    type: "object", additionalProperties: false, properties: { code: { type: "string", minLength: 1, maxLength: 1024 },
+      state: { type: "string", maxLength: 128 }, error: { type: "string", maxLength: 200 }, error_description: { type: "string", maxLength: 2000 }, error_uri: { type: "string", maxLength: 2000 } },
+  } } }, async (request, reply) => {
+    if (!github) throw new HttpError(503, "GitHub login is not configured.");
+    const { code, state } = request.query;
+    if (!code || !state || request.query.error) throw new HttpError(400, "GitHub login was denied or is incomplete; restart sign-in.");
+    const cookies = await github.callback(code, state, readCookie(request.headers.cookie, github.stateCookie));
+    return reply.header("set-cookie", cookies).redirect(`${github.client.settings.origin}/`);
+  });
+  app.get("/auth/config", async () => ({ mode: github ? "github" : "development" }));
+  app.get("/github/connect", async (_request, reply) => {
+    if (!github) throw new HttpError(503, "GitHub integration is not configured.");
+    const info = await github.client.rest("/app", github.client.jwt());
+    if (typeof info.slug !== "string" || !/^[a-z0-9-]+$/.test(info.slug)) throw new HttpError(502, "Invalid GitHub App identity.");
+    return reply.redirect(`https://github.com/apps/${info.slug}/installations/new`);
+  });
+  app.get("/auth/me", async (request) => github ? github.me(owner(request)) : { id: owner(request), development: true });
+  app.post("/auth/logout", async (request, reply) => {
+    if (!github) throw new HttpError(400, "Development tokens are managed through local configuration.");
+    return reply.header("set-cookie", await github.logout(request.headers.cookie)).code(204).send();
   });
   app.setErrorHandler((error, _request, reply) => {
     const known = error as { statusCode?: number; code?: string; validation?: unknown };
@@ -40,10 +77,38 @@ export function createApp(service: SessionService, identities: ReadonlyMap<strin
   app.get("/models", async () => [{ id: service.model.model, name: service.model.model }]);
   app.get("/usage", async (request) => new Budgets(service.repository.pool).usage(owner(request)));
   app.get("/workspaces", async () => [...service.workspaces.keys()].map((id) => ({ id })));
-  app.post<{ Body: { workspace: string; title?: string } }>("/sessions", { schema: { body: {
-    type: "object", required: ["workspace"], additionalProperties: false,
-    properties: { workspace: { type: "string", minLength: 1, maxLength: 64 }, title: { type: "string", minLength: 1, maxLength: 200, pattern: "\\S" } },
-  } } }, async (request, reply) => reply.code(201).send(await service.create(owner(request), request.body.workspace, request.body.title ?? "New session")));
+  const page = { type: "string", pattern: "^[1-9][0-9]{0,2}$" };
+  const installationId = { type: "string", pattern: "^[1-9][0-9]{0,15}$" };
+  app.get<{ Querystring: { page?: string } }>("/github/installations", { schema: { querystring: { type: "object", additionalProperties: false, properties: { page } } } }, async (request) => {
+    if (!service.github) throw new HttpError(503, "GitHub integration is not configured.");
+    return service.github.installations(owner(request), Number(request.query.page ?? 1));
+  });
+  app.get<{ Params: { installation: string }; Querystring: { page?: string } }>("/github/installations/:installation/repositories", { schema: {
+    params: { type: "object", required: ["installation"], properties: { installation: installationId } },
+    querystring: { type: "object", additionalProperties: false, properties: { page } },
+  } }, async (request) => {
+    if (!service.github) throw new HttpError(503, "GitHub integration is not configured.");
+    return service.github.repositories(owner(request), Number(request.params.installation), Number(request.query.page ?? 1));
+  });
+  app.get<{ Querystring: { fullName: string; installationId?: string; page?: string } }>("/github/branches", { schema: { querystring: {
+    type: "object", required: ["fullName"], additionalProperties: false,
+    properties: { fullName: { type: "string", maxLength: 140 }, installationId, page },
+  } } }, async (request) => {
+    if (!service.github) throw new HttpError(503, "GitHub integration is not configured.");
+    return service.github.branches(owner(request), { fullName: request.query.fullName,
+      ...(request.query.installationId ? { installationId: Number(request.query.installationId) } : {}) }, Number(request.query.page ?? 1));
+  });
+  app.post<{ Body: { workspace?: string; repository?: { fullName: string; installationId?: number; branch?: string }; title?: string } }>("/sessions", { schema: { body: {
+    type: "object", additionalProperties: false, oneOf: [{ required: ["workspace"], not: { required: ["repository"] } }, { required: ["repository"], not: { required: ["workspace"] } }],
+    properties: { workspace: { type: "string", minLength: 1, maxLength: 64 }, title: { type: "string", minLength: 1, maxLength: 200, pattern: "\\S" },
+      repository: { type: "object", required: ["fullName"], additionalProperties: false, properties: {
+        fullName: { type: "string", minLength: 3, maxLength: 140 }, installationId: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+        branch: { type: "string", minLength: 1, maxLength: 200 },
+      } },
+    },
+  } } }, async (request, reply) => reply.code(201).send(request.body.repository
+    ? await service.createRepository(owner(request), request.body.repository, request.body.title ?? "New session")
+    : await service.create(owner(request), request.body.workspace!, request.body.title ?? "New session")));
   app.get("/sessions", async (request) => service.repository.sessions(owner(request)));
   app.get<{ Params: { id: string } }>("/sessions/:id", { schema: { params } }, async (request) => service.repository.session(request.params.id, owner(request)));
   app.patch<{ Params: { id: string }; Body: { title: string } }>("/sessions/:id", { schema: { params, body: {
@@ -53,6 +118,28 @@ export function createApp(service: SessionService, identities: ReadonlyMap<strin
     await service.remove(owner(request), request.params.id); return reply.code(204).send();
   });
   app.get<{ Params: { id: string } }>("/sessions/:id/history", { schema: { params } }, async (request) => service.history(owner(request), request.params.id));
+  app.post<{ Params: { id: string } }>("/sessions/:id/reviews", { schema: { params } }, async (request, reply) => reply.code(201).send(await service.reviews.create(owner(request), request.params.id)));
+  app.get<{ Params: { id: string } }>("/sessions/:id/reviews", { schema: { params } }, async (request) => service.reviews.list(owner(request), request.params.id));
+  app.get<{ Params: { id: string } }>("/sessions/:id/publications", { schema: { params } }, async (request) => service.publishing.list(owner(request), request.params.id));
+  app.get<{ Params: { id: string } }>("/reviews/:id", { schema: { params } }, async (request) => service.reviews.get(owner(request), request.params.id));
+  app.get<{ Params: { id: string } }>("/reviews/:id/patch", { schema: { params } }, async (request, reply) => reply
+    .header("content-type", "text/x-patch; charset=utf-8").header("content-disposition", `attachment; filename="zuse-${request.params.id}.patch"`)
+    .send(await service.reviews.patch(owner(request), request.params.id)));
+  app.post<{ Params: { id: string }; Body: { mode: "direct" | "fork"; installationId: number; forkName?: string; title: string; body?: string } }>("/reviews/:id/publish-plan", { schema: { params, body: {
+    type: "object", required: ["mode", "installationId", "title"], additionalProperties: false,
+    properties: { mode: { type: "string", enum: ["direct", "fork"] }, installationId: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+      forkName: { type: "string", minLength: 1, maxLength: 100, pattern: "^[A-Za-z0-9_.-]+$" }, title: { type: "string", minLength: 1, maxLength: 200, pattern: "\\S" }, body: { type: "string", maxLength: 10000 } },
+  } } }, async (request, reply) => reply.code(201).send(await service.publishing.plan(owner(request), request.params.id, request.body)));
+  app.get<{ Params: { id: string } }>("/publications/:id", { schema: { params } }, async (request) => service.publishing.get(owner(request), request.params.id));
+  for (const operation of ["approve", "retry"] as const) app.post<{ Params: { id: string }; Body: { approvalHash: string; approveFork?: boolean } }>(`/publications/:id/${operation}`, { schema: { params, body: {
+    type: "object", required: ["approvalHash"], additionalProperties: false, properties: { approvalHash: { type: "string", pattern: "^[0-9a-f]{64}$" }, approveFork: { type: "boolean" } },
+  } } }, async (request, reply) => reply.code(202).send({ publication_id: await service.publishing.approve(owner(request), request.params.id, request.body.approvalHash, request.body.approveFork ?? false, operation === "retry") }));
+  app.get<{ Params: { id: string }; Querystring: { after?: string } }>("/publications/:id/events", { schema: { params, querystring: { type: "object", additionalProperties: false,
+    properties: { after: { type: "string", pattern: "^[0-9]{1,15}$" } } } } }, async (request) => service.publishing.events(owner(request), request.params.id, Number(request.query.after ?? 0)));
+  app.get<{ Params: { id: string } }>("/sessions/:id/questions", { schema: { params } }, async (request) => service.questions(owner(request), request.params.id));
+  app.post<{ Params: { id: string }; Body: { answer: string } }>("/questions/:id/answer", { schema: { params, body: {
+    type: "object", required: ["answer"], additionalProperties: false, properties: { answer: { type: "string", minLength: 1, maxLength: 8000, pattern: "\\S" } },
+  } } }, async (request, reply) => reply.code(202).send({ run_id: await service.answer(owner(request), request.params.id, request.body.answer) }));
   app.get<{ Params: { id: string } }>("/sessions/:id/runs", { schema: { params } }, async (request) => service.repository.runs(request.params.id, owner(request)));
   app.post<{ Params: { id: string }; Body: { instruction: string } }>("/sessions/:id/runs", { schema: { params, body: {
     type: "object", required: ["instruction"], additionalProperties: false,
@@ -67,7 +154,9 @@ export function createApp(service: SessionService, identities: ReadonlyMap<strin
   });
   app.get<{ Params: { id: string }; Querystring: { after?: string } }>("/runs/:id/events", { schema: { params, querystring: {
     type: "object", additionalProperties: false, properties: { after: { type: "string", pattern: "^[0-9]{1,15}$" } },
-  } } }, async (request) => service.repository.events(request.params.id, owner(request), Number(request.query.after ?? 0)));
+  } } }, async (request, reply) => request.headers.accept?.includes("text/event-stream")
+    ? stream(reply, owner(request), request.params.id, request.query.after ?? String(request.headers["last-event-id"] ?? "0"))
+    : service.repository.events(request.params.id, owner(request), Number(request.query.after ?? 0)));
   app.addHook("onClose", async () => service.close());
   return app;
 }

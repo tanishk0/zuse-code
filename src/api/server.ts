@@ -6,24 +6,28 @@ import { ObjectStorage, storageOptions } from "../storage/s3.js";
 import { apiSettings } from "./config.js";
 import { SessionService } from "./service.js";
 import { createApp } from "./app.js";
+import { githubRuntime } from "../github/runtime.js";
+import { serveFrontend } from "./frontend.js";
 
 async function main() {
   const settings = apiSettings();
   const pool = database();
   const objects = new ObjectStorage(storageOptions());
   const repository = new Repository(pool);
-  const service = new SessionService(repository, objects, loadModelSettings(), settings.workspaces);
-  const app = createApp(service, settings.identities);
+  const github = await githubRuntime(pool);
+  const service = new SessionService(repository, objects, loadModelSettings(), settings.workspaces, github?.repositories);
+  const app = createApp(service, settings.identities, github?.auth);
+  await serveFrontend(app);
   let stopping = false;
   const stop = async () => {
     if (stopping) return; stopping = true;
     try { await app.close(); } finally { objects.close(); await pool.end(); }
   };
   try {
-    const migration = await pool.query("SELECT 1 FROM schema_migrations WHERE name='003_quotas.sql'");
+    const migration = await pool.query("SELECT 1 FROM schema_migrations WHERE name='006_publishing.sql'");
     if (!migration.rowCount) throw new Error("Apply database migrations before starting the API.");
     await objects.ready();
-    await repository.user(settings.owner);
+    if (settings.mode === "development") await repository.user(settings.owner);
     await app.listen({ host: settings.host, port: settings.port });
     console.log(`Zuse API listening on ${settings.host}:${settings.port}. Agent runs are submitted to the durable outbox; start a separate worker.`);
     process.once("SIGINT", () => { void stop().catch(() => { process.exitCode = 1; }); });
