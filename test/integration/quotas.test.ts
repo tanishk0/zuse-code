@@ -71,7 +71,10 @@ test("budgets remain atomic across clients, durable across restarts and enforced
     // Outstanding work counts even across a UTC reset; a crashed call settles conservatively after expiry.
     await pool.query("DELETE FROM model_requests");
     const old = await budgets.reserve(run, fence, "test", 1000);
+    assert.equal(await budgets.renew(old, run, randomUUID()), false, "A stale worker cannot renew a model reservation.");
+    assert.equal(await budgets.renew(old, run, fence), true, "Active streams retain their provider slot through renewable leases.");
     await pool.query("UPDATE model_requests SET created_at=now()-interval '8 days',expires_at=now()-interval '1 second' WHERE id=$1", [old]);
+    assert.equal(await budgets.renew(old, run, fence), false, "Expired reservations cannot be resurrected.");
     assert.equal((await budgets.usage(owner)).tokens.hourly, 1000);
     await budgets.reserve(run, fence, "test", 1000);
     assert.equal((await pool.query("SELECT accounting,charged_tokens FROM model_requests WHERE id=$1", [old])).rows[0].accounting, "conservative");
@@ -141,7 +144,7 @@ test("budgets remain atomic across clients, durable across restarts and enforced
       assert.equal(requests, 3, "Oversized context must fail before reaching the upstream provider.");
       assert.equal((await budgets.usage(owner)).tokens.hourly, 0);
     } finally { agent.dispose(); }
-    // Compute reservations are made before executing, and cannot be bypassed by creating another session.
+    // Concurrency remains enforced, but historical compute usage and old environment caps cannot reject work.
     await pool.query("UPDATE runs SET status='completed',ended_at=now() WHERE id=$1", [run]);
     await pool.query("DELETE FROM model_requests");
     const attempts = await Promise.allSettled([session.id, second.id].map((id) => submitRun(repository, owner, id, "Concurrent admission")));
@@ -151,12 +154,16 @@ test("budgets remain atomic across clients, durable across restarts and enforced
     const queued = await submitRun(repository, owner, second.id, "first metered run");
     const store = { client, state: { id: second.id, model }, setFence() {} } as unknown as PostgresSessionStore;
     const claimed = await claimRun(store, queued, randomUUID(), "test", 30000);
-    assert.equal(claimed?.compute_ms, 1000);
+    assert.equal(claimed?.compute_ms, 0);
+    assert.equal(claimed?.deadline_at, null);
+    assert.equal(await budgets.renew(old, run, fence), false, "An already settled request cannot be renewed.");
     await pool.query("UPDATE runs SET started_at=now()-interval '1 second' WHERE id=$1", [queued]);
     assert.equal(await finishRun(repository, queued, claimed!.lease_token, "completed"), true);
     const denied = await submitRun(repository, owner, second.id, "exhaust compute");
-    assert.equal(await claimRun(store, denied, randomUUID(), "test", 30000), undefined);
-    assert.equal((await repository.run(denied, owner)).status, "failed");
+    const allowed = await claimRun(store, denied, randomUUID(), "test", 30000);
+    assert.ok(allowed);
+    assert.equal((await repository.run(denied, owner)).status, "running");
+    assert.equal(await finishRun(repository, denied, allowed.lease_token, "completed"), true);
     const usage = await budgets.usage(owner);
     assert.ok(new Date(usage.resets.hourly) > new Date());
   } finally {

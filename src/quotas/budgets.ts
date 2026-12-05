@@ -24,11 +24,11 @@ export class Budgets {
     try {
       return await transaction(client, async () => {
         await lockQuota(client);
-        // A crashed gateway retains its full charge and releases its provider slot only after the request deadline plus grace.
+        // A crashed gateway retains its charge; active streams renew their separate reservation lease.
         await client.query("UPDATE model_requests SET finished_at=clock_timestamp(),accounting='conservative' WHERE finished_at IS NULL AND expires_at<clock_timestamp()");
         const row = (await client.query(`SELECT s.owner_id FROM runs r JOIN sessions s ON s.id=r.session_id
           WHERE r.id=$1 AND r.lease_token=$2 AND r.status='running' AND NOT r.cancel_requested
-          AND r.lease_expires_at>clock_timestamp() AND r.deadline_at>clock_timestamp() AND s.status='ready'`, [run, fence])).rows[0];
+          AND r.lease_expires_at>clock_timestamp() AND s.status='ready'`, [run, fence])).rows[0];
         if (!row) throw new HttpError(409, "Model request no longer owns a live run.");
         const usage = await tokenUsage(client, row.owner_id);
         if (usage.hourly + tokens > this.limits.hourlyTokens || usage.weekly + tokens > this.limits.weeklyTokens)
@@ -40,10 +40,18 @@ export class Budgets {
         const id = randomUUID();
         await client.query(`INSERT INTO model_requests(id,owner_id,run_id,model,reserved_tokens,charged_tokens,expires_at)
           VALUES($1,$2,$3,$4,$5,$5,clock_timestamp()+$6*interval '1 millisecond')`,
-        [id, row.owner_id, run, model, tokens, this.limits.requestTimeoutMs + 30000]);
+        [id, row.owner_id, run, model, tokens, this.limits.requestIdleTimeoutMs + 30000]);
         return id;
       });
     } finally { client.release(); }
+  }
+  async renew(id: string, run: string, fence: string) {
+    const result = await this.pool.query(`UPDATE model_requests m SET expires_at=clock_timestamp()+$4*interval '1 millisecond'
+      FROM runs r WHERE m.id=$1 AND m.run_id=r.id AND r.id=$2 AND r.lease_token=$3
+      AND r.status='running' AND NOT r.cancel_requested AND r.lease_expires_at>clock_timestamp()
+      AND m.finished_at IS NULL AND m.expires_at>clock_timestamp() RETURNING m.id`,
+      [id, run, fence, this.limits.requestIdleTimeoutMs + 30000]);
+    return result.rowCount === 1;
   }
   async settle(id: string, reported?: number) {
     const valid = Number.isSafeInteger(reported) && reported! >= 0;
@@ -55,8 +63,8 @@ export class Budgets {
   async usage(owner: string) {
     const tokens = await tokenUsage(this.pool, owner);
     const compute = (await this.pool.query(`SELECT
-      COALESCE(sum(compute_ms) FILTER(WHERE r.started_at>=date_trunc('hour',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),0)::float8 AS hourly,
-      COALESCE(sum(compute_ms) FILTER(WHERE r.started_at>=date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),0)::float8 AS daily
+      COALESCE(sum(CASE WHEN r.status='running' THEN GREATEST(0,extract(epoch FROM (clock_timestamp()-r.started_at))*1000) ELSE compute_ms END) FILTER(WHERE r.started_at>=date_trunc('hour',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),0)::float8 AS hourly,
+      COALESCE(sum(CASE WHEN r.status='running' THEN GREATEST(0,extract(epoch FROM (clock_timestamp()-r.started_at))*1000) ELSE compute_ms END) FILTER(WHERE r.started_at>=date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),0)::float8 AS daily
       FROM runs r JOIN sessions s ON s.id=r.session_id WHERE s.owner_id=$1`, [owner])).rows[0];
     const stored = (await this.pool.query("SELECT COALESCE(sum(bytes),0)::float8 AS bytes FROM stored_objects WHERE owner_id=$1", [owner])).rows[0].bytes;
     const web = (await this.pool.query("SELECT count(*)::int AS hourly FROM web_requests WHERE owner_id=$1 AND created_at>clock_timestamp()-interval '1 hour'", [owner])).rows[0];
@@ -66,7 +74,7 @@ export class Budgets {
       (date_trunc('week',now() AT TIME ZONE 'UTC')+interval '1 week') AT TIME ZONE 'UTC' AS weekly`)).rows[0];
     return { tokens: { ...tokens, hourlyLimit: this.limits.hourlyTokens, weeklyLimit: this.limits.weeklyTokens,
       hourlyRemaining: Math.max(0, this.limits.hourlyTokens - tokens.hourly), weeklyRemaining: Math.max(0, this.limits.weeklyTokens - tokens.weekly) },
-      computeMs: compute, storedBytes: stored, webRequests: { hourly: web.hourly, hourlyLimit: webSettings().hourlyRequests, window: "rolling_60_minutes" }, limits: this.limits, resets, accounting: "Includes outstanding and uncertain reservations; compute is charged to the UTC period in which a run starts." };
+      computeMs: compute, storedBytes: stored, webRequests: { hourly: web.hourly, hourlyLimit: webSettings().hourlyRequests, window: "rolling_60_minutes" }, limits: this.limits, resets, accounting: "Tokens include outstanding and uncertain reservations. Compute time is informational, with no hourly/daily compute allowance or active-run deadline." };
   }
   async storage(client: PoolClient, session: string, key: string, bytes: number) {
     await transaction(client, async () => {
