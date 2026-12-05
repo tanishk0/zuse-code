@@ -21,7 +21,8 @@
     "test": "tsx --test test/*.test.ts",
     "test:docker": "tsx --test --test-concurrency=1 test/docker/*.test.ts",
     "sandbox:build": "docker build -t zuse-tools:pi-1.8.0 docker/sandbox",
-    "test:github:live": "tsx --test test/live/github.test.ts"
+    "test:github:live": "tsx --test test/live/github.test.ts",
+    "test:web:live": "tsx --env-file-if-exists=.env --test test/live/web.test.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "3.1184.0",

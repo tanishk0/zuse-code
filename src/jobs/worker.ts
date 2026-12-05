@@ -14,6 +14,9 @@ import { RunQueue } from "./queue.js";
 import { appendFencedEvent, claimRun, finishRun, renewRun } from "./runs.js";
 import { Budgets } from "../quotas/budgets.js";
 import { modelGateway } from "../quotas/gateway.js";
+import type { GitHubRepositories, RepositorySource } from "../github/repositories.js";
+import { trustedTools } from "../tools/trusted.js";
+import { WebService } from "../web/service.js";
 
 export class AgentWorker {
   readonly id = randomUUID();
@@ -24,7 +27,7 @@ export class AgentWorker {
   private controllers = new Map<string, AbortController>();
   private closing = false;
   constructor(readonly repository: Repository, readonly objects: ObjectStorage, readonly model: AgentConfig,
-    readonly settings: JobSettings, private notice: (message: string) => void = () => {}) {
+    readonly settings: JobSettings, private notice: (message: string) => void = () => {}, private github?: GitHubRepositories, private web = new WebService()) {
     this.transport = new RunQueue(repository, settings);
     this.worker = new Worker("runs", async (job) => {
       if (typeof job.data?.runId !== "string" || !/^[0-9a-f-]{36}$/.test(job.data.runId)) return;
@@ -64,6 +67,7 @@ export class AgentWorker {
             error='Worker lease expired; interrupted execution was not replayed' WHERE id=$1 AND lease_token=$2
             AND status='running' AND lease_expires_at<clock_timestamp() RETURNING id`, [row.id, row.lease_token]);
           if (!changed.rowCount) return;
+          await store!.client.query("UPDATE user_questions SET status='cancelled' WHERE run_id=$1 AND status='preparing'", [row.id]);
           await store!.client.query("UPDATE sessions SET recovery=$2 WHERE id=$1", [row.session_id,
             "A worker was interrupted. The next instruction restores the last committed workspace and Pi context. Later edits may be lost; the interrupted command was not replayed."]);
           await store!.client.query("INSERT INTO events(run_id,type,payload) VALUES($1,'run.finished',$2)", [row.id,
@@ -75,7 +79,7 @@ export class AgentWorker {
     }
   }
   private async execute(id: string) {
-    const row = (await this.repository.pool.query("SELECT r.*,s.owner_id FROM runs r JOIN sessions s ON s.id=r.session_id WHERE r.id=$1 AND s.status!='deleted'", [id])).rows[0];
+    const row = (await this.repository.pool.query("SELECT r.*,s.owner_id,s.repository FROM runs r JOIN sessions s ON s.id=r.session_id WHERE r.id=$1 AND s.status!='deleted'", [id])).rows[0];
     if (!row || !["queued", "running"].includes(row.status)) return;
     if (this.closing || row.status === "running") throw new Error("Run cannot be claimed yet; safe retry pending.");
     const store = await PostgresSessionStore.open(this.repository, this.objects, row.session_id, row.owner_id);
@@ -113,14 +117,20 @@ export class AgentWorker {
       void events.catch(() => stop("failed"));
     };
     try {
+      if (row.repository) {
+        if (!this.github) throw new Error("GitHub access cannot be verified by this worker; configure the GitHub integration.");
+        await this.github.recheck(row.owner_id, row.repository as RepositorySource, controller.signal);
+      }
       const selected = { ...store.state.model, apiKey: this.model.apiKey };
       // Stored sessions may not choose another endpoint/model or raise the current deployment's caps.
       if (selected.model !== this.model.model || selected.baseUrl !== this.model.baseUrl ||
           selected.contextWindow > this.model.contextWindow || selected.maxTokens > this.model.maxTokens)
         throw new Error("Session model is no longer enabled; create a session with the current model settings.");
+      const trusted = trustedTools(this.repository, id, token, this.web);
       session = await SavedSession.open({ ...this.model, apiKey: "gateway-managed" }, row.session_id, {
         store, executionToken: token, beforeTool: () => store.verifyFence(),
         modelStream: modelGateway(new Budgets(this.repository.pool), selected, id, token),
+        trustedTools: trusted.tools, shouldPause: trusted.shouldPause,
       });
       await DockerSandbox.removeSessionContainer(row.session_id); // Clean a legacy, unleased workspace only under its session lock.
       status = await session.prompt(row.instruction, append, controller.signal, id);

@@ -1,0 +1,18 @@
+// Defines trusted web-service limits and derives infrastructure hosts that web tools must never contact.
+export function webSettings(env: NodeJS.ProcessEnv = process.env) {
+  const integer = (name: string, fallback: number, max: number) => {
+    const value = Number(env[name] ?? fallback);
+    if (!Number.isSafeInteger(value) || value < 1 || value > max) throw new Error(`${name} is outside its supported range.`);
+    return value;
+  };
+  const blockedHosts = new Set(["localhost", "metadata.google.internal", "instance-data", "api.search.brave.com"]);
+  for (const name of ["DATABASE_URL", "REDIS_URL", "ZUSE_S3_ENDPOINT", "ZUSE_PUBLIC_ORIGIN", "ZUSE_BASE_URL"])
+    if (env[name]) blockedHosts.add(new URL(env[name]!).hostname.replace(/^\[|\]$/g, "").toLowerCase());
+  for (const host of (env.ZUSE_WEB_BLOCKED_HOSTS ?? "").split(",").filter(Boolean)) blockedHosts.add(host.trim().toLowerCase());
+  return { searchKey: env.ZUSE_BRAVE_SEARCH_API_KEY?.trim(), blockedHosts: [...blockedHosts],
+    timeoutMs: integer("ZUSE_WEB_TIMEOUT_MS", 10000, 30000), maxBytes: integer("ZUSE_WEB_MAX_BYTES", 2097152, 4194304),
+    maxChars: integer("ZUSE_WEB_MAX_CHARS", 12000, 24000), hourlyRequests: integer("ZUSE_WEB_HOURLY_REQUESTS", 60, 10000),
+    perRunRequests: integer("ZUSE_WEB_RUN_REQUESTS", 12, 100),
+    globalRpm: integer("ZUSE_WEB_GLOBAL_RPM", 30, 10000) };
+}
+export type WebSettings = ReturnType<typeof webSettings>;

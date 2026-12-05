@@ -1,13 +1,14 @@
 // Converts Pi activity into Zuse events, bounds displayed tool text and provides API-key redaction.
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 
-export type RunStatus = "completed" | "failed" | "cancelled" | "timed_out";
+export type RunStatus = "completed" | "failed" | "cancelled" | "timed_out" | "waiting_for_user";
 export type AgentEvent =
   | { type: "run.started" }
   | { type: "assistant.delta"; text: string }
   | { type: "tool.started"; id: string; name: string }
   | { type: "tool.output"; id: string; text: string }
   | { type: "tool.completed"; id: string; name: string; isError: boolean; text: string }
+  | { type: "user.question"; questionId: string; question: string; options: string[] }
   | { type: "run.finished"; status: RunStatus; error?: string };
 
 // Display only text, never thinking blocks, images or arbitrary provider payloads.
@@ -33,7 +34,7 @@ export function mapPiEvent(event: AgentSessionEvent): AgentEvent | undefined {
       return { type: "tool.output", id: event.toolCallId, text: toolText(event.partialResult) };
     case "tool_execution_end":
       return { type: "tool.completed", id: event.toolCallId, name: event.toolName,
-        isError: event.isError, text: toolText(event.result) };
+        isError: event.isError, text: event.toolName === "askUser" && !event.isError ? "Clarification prepared; saving its workspace checkpoint." : toolText(event.result) };
     default:
       return;
   }

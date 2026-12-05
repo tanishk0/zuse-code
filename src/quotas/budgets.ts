@@ -4,6 +4,7 @@ import type { Pool, PoolClient } from "pg";
 import { transaction } from "../db/database.js";
 import { HttpError } from "../db/repository.js";
 import { quotaSettings, type QuotaSettings } from "./config.js";
+import { webSettings } from "../web/config.js";
 
 export const QUOTA_LOCK = 7240199;
 export async function lockQuota(client: PoolClient) {
@@ -58,13 +59,14 @@ export class Budgets {
       COALESCE(sum(compute_ms) FILTER(WHERE r.started_at>=date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),0)::float8 AS daily
       FROM runs r JOIN sessions s ON s.id=r.session_id WHERE s.owner_id=$1`, [owner])).rows[0];
     const stored = (await this.pool.query("SELECT COALESCE(sum(bytes),0)::float8 AS bytes FROM stored_objects WHERE owner_id=$1", [owner])).rows[0].bytes;
+    const web = (await this.pool.query("SELECT count(*)::int AS hourly FROM web_requests WHERE owner_id=$1 AND created_at>clock_timestamp()-interval '1 hour'", [owner])).rows[0];
     const resets = (await this.pool.query(`SELECT
       (date_trunc('hour',now() AT TIME ZONE 'UTC')+interval '1 hour') AT TIME ZONE 'UTC' AS hourly,
       (date_trunc('day',now() AT TIME ZONE 'UTC')+interval '1 day') AT TIME ZONE 'UTC' AS daily,
       (date_trunc('week',now() AT TIME ZONE 'UTC')+interval '1 week') AT TIME ZONE 'UTC' AS weekly`)).rows[0];
     return { tokens: { ...tokens, hourlyLimit: this.limits.hourlyTokens, weeklyLimit: this.limits.weeklyTokens,
       hourlyRemaining: Math.max(0, this.limits.hourlyTokens - tokens.hourly), weeklyRemaining: Math.max(0, this.limits.weeklyTokens - tokens.weekly) },
-      computeMs: compute, storedBytes: stored, limits: this.limits, resets, accounting: "Includes outstanding and uncertain reservations; compute is charged to the UTC period in which a run starts." };
+      computeMs: compute, storedBytes: stored, webRequests: { hourly: web.hourly, hourlyLimit: webSettings().hourlyRequests, window: "rolling_60_minutes" }, limits: this.limits, resets, accounting: "Includes outstanding and uncertain reservations; compute is charged to the UTC period in which a run starts." };
   }
   async storage(client: PoolClient, session: string, key: string, bytes: number) {
     await transaction(client, async () => {

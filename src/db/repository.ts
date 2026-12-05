@@ -67,8 +67,9 @@ export class Repository {
       await transaction(client, async () => {
         const row = (await client.query("SELECT r.status FROM runs r JOIN sessions s ON s.id=r.session_id WHERE r.id=$1 AND s.owner_id=$2 AND s.status!='deleted' FOR UPDATE OF r", [run, owner])).rows[0];
         if (!row) throw new HttpError(404, "Run not found.");
-        if (row.status === "queued") {
+        if (row.status === "queued" || row.status === "waiting_for_user") {
           await client.query("UPDATE runs SET status='cancelled',cancel_requested=true,ended_at=now() WHERE id=$1", [run]);
+          await client.query("UPDATE user_questions SET status='cancelled' WHERE run_id=$1 AND status IN ('preparing','pending')", [run]);
           await client.query("INSERT INTO events(run_id,type,payload) VALUES($1,'run.finished',$2)", [run, { type: "run.finished", status: "cancelled" }]);
         } else if (row.status === "running") await client.query("UPDATE runs SET cancel_requested=true WHERE id=$1", [run]);
       });

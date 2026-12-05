@@ -14,7 +14,7 @@ export interface Checkpoint {
 export interface SavedState {
   version: 1; id: string; createdAt: string; updatedAt: string;
   model: Omit<AgentConfig, "apiKey">; checkpoint?: Checkpoint;
-  lastRun?: { id: string; status: RunStatus | "queued" | "running"; instruction?: string; startedAt: string; endedAt?: string; error?: string };
+  lastRun?: { id: string; status: RunStatus | "queued" | "running" | "continued"; instruction?: string; startedAt: string; endedAt?: string; error?: string };
   recovery?: string;
 }
 

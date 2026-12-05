@@ -13,6 +13,8 @@ export function quotaSettings(env: NodeJS.ProcessEnv = process.env) {
     runMs: integer("ZUSE_MAX_RUN_MS", 120000), hourlyComputeMs: integer("ZUSE_HOURLY_COMPUTE_MS", 900000),
     dailyComputeMs: integer("ZUSE_DAILY_COMPUTE_MS", 3600000),
     savedWorkspaces: integer("ZUSE_SAVED_WORKSPACES", 20), storageBytes: integer("ZUSE_STORAGE_BYTES", 1073741824),
+    reviewBuilds: integer("ZUSE_REVIEW_HOURLY_LIMIT", 20), publishApprovals: integer("ZUSE_PUBLISH_HOURLY_LIMIT", 20),
+    publishRetries: integer("ZUSE_PUBLISH_MAX_RETRIES", 5),
   };
 }
 export type QuotaSettings = ReturnType<typeof quotaSettings>;

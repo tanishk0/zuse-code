@@ -15,6 +15,8 @@ export async function submitRun(repository: Repository, owner: string, session: 
       const row = (await client.query("SELECT status,model_config FROM sessions WHERE id=$1 AND owner_id=$2 AND status!='deleted' FOR UPDATE", [session, owner])).rows[0];
       if (!row) throw new HttpError(404, "Session not found.");
       if (row.status !== "ready") throw new HttpError(409, "Session is not ready to run.");
+      if ((await client.query("SELECT 1 FROM runs WHERE session_id=$1 AND status='waiting_for_user'", [session])).rowCount)
+        throw new HttpError(409, "Answer or cancel the pending question before sending another instruction.");
       const active = (await client.query(`SELECT r.session_id FROM runs r JOIN sessions s ON s.id=r.session_id
         WHERE s.owner_id=$1 AND r.status IN ('queued','running')`, [owner])).rows;
       if (active.some((run) => run.session_id === session)) throw new HttpError(409, "An active run already exists in this session.");
@@ -75,11 +77,18 @@ export async function finishRun(repository: Repository, id: string, token: strin
   const client = await repository.pool.connect();
   try {
     return await transaction(client, async () => {
-      const result = await client.query(`UPDATE runs SET status=$3,ended_at=now(),error=$4,lease_expires_at=NULL,
+      const result = await client.query(`UPDATE runs SET status=CASE WHEN cancel_requested THEN 'cancelled' ELSE $3 END,ended_at=now(),error=$4,lease_expires_at=NULL,
         compute_ms=LEAST(compute_ms,GREATEST(0,ceil(extract(epoch FROM (clock_timestamp()-started_at))*1000))::integer)
-        WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_expires_at>clock_timestamp() RETURNING id`, [id, token, status, error ?? null]);
+        WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_expires_at>clock_timestamp() RETURNING id,status`, [id, token, status, error ?? null]);
       if (!result.rowCount) return false;
-      await client.query("INSERT INTO events(run_id,type,payload) VALUES($1,'run.finished',$2)", [id, { type: "run.finished", status, ...(error ? { error } : {}) }]);
+      const finalStatus = result.rows[0].status as RunStatus;
+      if (finalStatus === "waiting_for_user") {
+        const question = (await client.query(`UPDATE user_questions q SET status='pending',checkpoint_id=s.checkpoint_id
+          FROM runs r JOIN sessions s ON s.id=r.session_id WHERE q.run_id=r.id AND r.id=$1 AND q.status='preparing' RETURNING q.id,q.question,q.options`, [id])).rows[0];
+        if (!question) throw new Error("Waiting run has no prepared question.");
+        await client.query("INSERT INTO events(run_id,type,payload) VALUES($1,'user.question',$2)", [id, { type: "user.question", questionId: question.id, question: question.question, options: question.options }]);
+      } else await client.query("UPDATE user_questions SET status='cancelled' WHERE run_id=$1 AND status='preparing'", [id]);
+      await client.query("INSERT INTO events(run_id,type,payload) VALUES($1,'run.finished',$2)", [id, { type: "run.finished", status: finalStatus, ...(error ? { error } : {}) }]);
       return true;
     });
   } finally { client.release(); }
