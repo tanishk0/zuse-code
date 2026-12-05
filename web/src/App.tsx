@@ -103,24 +103,63 @@ export function App() {
     setManageError("");
   }, [manage?.session.id, manage?.action]);
   const refresh = useCallback(() => setVersion((v) => v + 1), []);
-  const checkAuth = useCallback(async (showInvalid = false) => {
-    setAuthBusy(true);
-    setLoginError("");
-    try {
-      const config = await api<{ mode: string }>("/auth/config");
-      setMode(config.mode);
-      setUser(await api<User>("/auth/me"));
-    } catch (e) {
-      setUser(null);
-      if (showInvalid || !(e instanceof ApiError && e.status === 401))
-        setLoginError((e as Error).message);
-    } finally {
-      setAuthBusy(false);
-    }
-  }, []);
+  const authAttempt = useRef(0);
+  const authController = useRef<AbortController | undefined>(undefined);
+  const checkAuth = useCallback(
+    async (showInvalid = false, background = false) => {
+      const attempt = ++authAttempt.current;
+      authController.current?.abort();
+      const controller = new AbortController();
+      authController.current = controller;
+      if (!background) {
+        setAuthBusy(true);
+        setLoginError("");
+      }
+      try {
+        const config = await api<{ mode: string }>(
+          "/auth/config",
+          "GET",
+          undefined,
+          controller.signal,
+        );
+        if (attempt !== authAttempt.current) return;
+        setMode(config.mode);
+        // Development bearer credentials must never override an existing GitHub session cookie.
+        if (config.mode === "github") developmentToken("");
+        const identity = await api<User>(
+          "/auth/me",
+          "GET",
+          undefined,
+          controller.signal,
+        );
+        if (attempt !== authAttempt.current) return;
+        setUser((previous) =>
+          previous?.id === identity.id ? previous : identity,
+        );
+        setLoginError("");
+      } catch (e) {
+        if (controller.signal.aborted || attempt !== authAttempt.current)
+          return;
+        if (e instanceof ApiError && e.status === 401) {
+          setUser(null);
+          setSessions([]);
+          setUsage(undefined);
+        } else
+          setUser((previous) => (previous === undefined ? null : previous));
+        if (showInvalid || !(e instanceof ApiError && e.status === 401))
+          setLoginError((e as Error).message);
+      } finally {
+        if (attempt === authAttempt.current) setAuthBusy(false);
+      }
+    },
+    [],
+  );
   useEffect(() => {
     void checkAuth();
     const unauthorized = () => {
+      ++authAttempt.current;
+      authController.current?.abort();
+      setAuthBusy(false);
       setUser(null);
       setSessions([]);
       setUsage(undefined);
@@ -129,8 +168,29 @@ export function App() {
       );
     };
     window.addEventListener("zuse:unauthorized", unauthorized);
-    return () => window.removeEventListener("zuse:unauthorized", unauthorized);
+    const returned = () => {
+      if (document.visibilityState === "visible") void checkAuth(false, true);
+    };
+    window.addEventListener("focus", returned);
+    window.addEventListener("pageshow", returned);
+    document.addEventListener("visibilitychange", returned);
+    return () => {
+      ++authAttempt.current;
+      authController.current?.abort();
+      window.removeEventListener("zuse:unauthorized", unauthorized);
+      window.removeEventListener("focus", returned);
+      window.removeEventListener("pageshow", returned);
+      document.removeEventListener("visibilitychange", returned);
+    };
   }, [checkAuth]);
+  useEffect(() => {
+    if (user !== null || mode !== "github") return;
+    // Cookie changes have no browser event: notice a completed sign-in in another tab without a manual refresh.
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void checkAuth(false, true);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [user, mode, checkAuth]);
   useEffect(() => {
     const pop = () => {
       setSelected(currentSession());
@@ -390,6 +450,8 @@ export function App() {
                 void (async () => {
                   try {
                     if (!user.development) await api("/auth/logout", "POST");
+                    ++authAttempt.current;
+                    authController.current?.abort();
                     developmentToken("");
                     setUser(null);
                     setSessions([]);

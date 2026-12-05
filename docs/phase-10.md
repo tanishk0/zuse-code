@@ -29,6 +29,11 @@ in a URL, build asset or committed config. Signing out clears it. This mode offe
 the trusted development workspace aliases. GitHub mode offers OAuth and uses the
 existing HTTP-only session cookie instead; repository and publishing permissions
 are enforced by the backend. Expired authentication returns to sign-in.
+In GitHub mode the client discards any old development bearer token before
+checking the session cookie. Existing sessions open the workspace directly.
+Authentication is checked again on focus/history restoration, and a visible
+sign-in page checks every three seconds for a session established in another tab.
+Transient network failures do not discard an already authenticated workspace.
 
 For hot reload, start the API/worker and run `npm run ui`. Open
 **http://127.0.0.1:5173**. Vite proxies the product endpoints to port 3001, preserving
@@ -40,7 +45,8 @@ register `http://127.0.0.1:5173/auth/github/callback` on the App; restart the AP
 and worker. Use the same hostname throughout. For the built UI, keep the origin
 and callback at port 3001 instead. [App setup](phase-7.md) and
 [publishing permissions](phase-9.md) still apply. Connect GitHub opens the App's
-installation page; refresh the home screen after granting repository access.
+installation page in the same tab. Return to Zuse after granting repository access;
+the connection list refreshes when the page regains focus or is restored from browser history.
 
 ## Available interactions
 

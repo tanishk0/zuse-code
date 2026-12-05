@@ -75,6 +75,36 @@ export function NewSession({
     return () => controller.abort();
   }, [user.development]);
   useEffect(() => {
+    if (user.development) return;
+    let controller: AbortController | undefined;
+    const refreshConnections = () => {
+      controller?.abort();
+      controller = new AbortController();
+      const signal = controller.signal;
+      void allPages<Installation>(
+        "/github/installations",
+        "installations",
+        signal,
+      )
+        .then((values) => {
+          if (!signal.aborted) setInstallations(values);
+        })
+        .catch((e) => {
+          if (!signal.aborted) setError((e as Error).message);
+        });
+    };
+    const restored = (event: PageTransitionEvent) => {
+      if (event.persisted) refreshConnections();
+    };
+    window.addEventListener("focus", refreshConnections);
+    window.addEventListener("pageshow", restored);
+    return () => {
+      controller?.abort();
+      window.removeEventListener("focus", refreshConnections);
+      window.removeEventListener("pageshow", restored);
+    };
+  }, [user.development]);
+  useEffect(() => {
     setRepos([]);
     setRepo("");
     setBranches([]);
@@ -205,12 +235,7 @@ export function NewSession({
                     ))}
                   </select>
                 </label>
-                <a
-                  className="button quiet connect-link"
-                  href="/github/connect"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
+                <a className="button quiet connect-link" href="/github/connect">
                   <Icon name="github" />
                   Connect GitHub
                 </a>

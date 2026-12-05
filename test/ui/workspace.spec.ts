@@ -300,6 +300,120 @@ test("repository selection creates the correct independent session and starts th
     page.getByRole("heading", { name: "Fix the parser edge case" }),
   ).toBeVisible();
 });
+test("Connect GitHub navigates in the same tab without relying on a popup", async ({
+  page,
+}) => {
+  await fixture(page, { empty: true });
+  await page.route("**/github/connect", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: "<h1>Install Zuse Code</h1>",
+    }),
+  );
+  await page.goto("/");
+  const connect = page.getByRole("link", {
+    name: "Connect GitHub",
+    exact: true,
+  });
+  await expect(connect).not.toHaveAttribute("target", "_blank");
+  await connect.click();
+  await expect(page).toHaveURL("/github/connect");
+  await expect(
+    page.getByRole("heading", { name: "Install Zuse Code" }),
+  ).toBeVisible();
+});
+test("an existing GitHub cookie bypasses sign-in even with an old development token", async ({
+  page,
+  context,
+}) => {
+  await fixture(page, { empty: true });
+  await page.addInitScript(() =>
+    sessionStorage.setItem(
+      "zuse.development.token",
+      "obsolete-development-token",
+    ),
+  );
+  await context.addCookies([
+    {
+      name: "zuse_session",
+      value: "test-github-session",
+      domain: "127.0.0.1",
+      path: "/",
+      httpOnly: true,
+      sameSite: "Lax",
+    },
+  ]);
+  await page.route("**/auth/me", (route) => {
+    const headers = route.request().headers();
+    return !headers.authorization &&
+      headers.cookie?.includes("zuse_session=test-github-session")
+      ? route.fulfill({ json: { id: "owner", github: { login: "tanis" } } })
+      : route.fulfill({
+          status: 401,
+          json: { error: "Authentication required." },
+        });
+  });
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "What are we building?" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Continue with GitHub" }),
+  ).toHaveCount(0);
+  expect(
+    await page.evaluate(() => sessionStorage.getItem("zuse.development.token")),
+  ).toBeNull();
+});
+test("a GitHub cookie arriving after page load automatically opens the workspace", async ({
+  page,
+  context,
+}) => {
+  await fixture(page, { empty: true });
+  await page.route("**/auth/me", (route) =>
+    route
+      .request()
+      .headers()
+      .cookie?.includes("zuse_session=test-github-session")
+      ? route.fulfill({ json: { id: "owner", github: { login: "tanis" } } })
+      : route.fulfill({
+          status: 401,
+          json: { error: "Authentication required." },
+        }),
+  );
+  await page.goto("/");
+  await expect(
+    page.getByRole("link", { name: "Continue with GitHub" }),
+  ).toBeVisible();
+  await context.addCookies([
+    {
+      name: "zuse_session",
+      value: "test-github-session",
+      domain: "127.0.0.1",
+      path: "/",
+      httpOnly: true,
+      sameSite: "Lax",
+    },
+  ]);
+  await expect(
+    page.getByRole("heading", { name: "What are we building?" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Continue with GitHub" }),
+  ).toHaveCount(0);
+});
+test("an existing GitHub session reopens its requested chat directly", async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.goto(`/chat/${sid}`);
+  await expect(
+    page.getByRole("heading", { name: "Fix the parser edge case" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Continue with GitHub" }),
+  ).toHaveCount(0);
+  await expect(page).toHaveURL(`/chat/${sid}`);
+});
 test("replayed activity stays unique across refresh, reconnect and stopping", async ({
   page,
 }) => {
