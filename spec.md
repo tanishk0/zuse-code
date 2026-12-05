@@ -171,21 +171,45 @@ Implement one milestone per request. Do not implement the next milestone until t
 | 8. Remaining agent tools | Web search, web fetch and durable ask-user interactions work, including answering after reconnect or idle sandbox shutdown. |
 | 9. Review and publishing | Accurate diffs and patches include added/modified/deleted files; explicit approval publishes the reviewed revision to a new/existing PR, including permitted forks. No unapproved push occurs. |
 | 10. Browser experience | Sidebar, chat, model selector, activity, diff and PR controls complete a real workflow. Persisted SSE replay restores ordered events and pending questions without duplicate UI entries. |
-| 11. Deployment and evaluation | Run remotely with the laptop disconnected; resolve retention and quota defaults; pass isolation/auth gates before public release; record success, latency, tokens and cost on fixed coding tasks with independent tests. |
+
+The current roadmap ends at Phase 10. Deployment and evaluation are deferred.
 
 ## 10. Out of scope
 
-PostgreSQL/S3 is the default, with development bearer identities and trusted
-workspace aliases until GitHub integration. Phase 5 uses a transactional run outbox,
+PostgreSQL/S3 is the default. Explicit development mode supports bearer identities
+and trusted workspace aliases; GitHub mode disables both. Phase 5 uses a transactional run outbox,
 Redis/BullMQ delivery and a separate worker with execution leases and fenced
 checkpoint publication. Interrupted started runs are failed after confirmed cleanup;
-they are not automatically replayed. Phase 7 replaces development authentication
-with GitHub OAuth/App authorization.
+they are not automatically replayed. Phase 7 implements GitHub App OAuth with
+PKCE, encrypted refreshable credentials, hashed browser sessions and repository
+access checks at selection, submission and worker start. A disposable importer
+brokers read-only authenticated cloning; the coding sandbox stays offline and
+credential-free. Real OAuth/private cloning need the user's App registration.
+See [Phase 7 setup and boundaries](docs/phase-7.md).
 Phase 6 adds a trusted gateway module in the worker via Pi's streaming hook,
 PostgreSQL token/storage ledgers, configurable compute/concurrency/workspace
 admission and owner-scoped `GET /usage`. See [Phase 6](docs/phase-6.md) for exact
 reset, reservation, crash and legacy-development-CLI semantics. The deployment's
 single configured model is currently the allowlist; additional models are not yet registered.
+Phase 8 adds trusted `webSearch` (Brave), `webFetch` and `askUser` tools. A question
+is published after checkpointing and sandbox cleanup; its run waits without compute.
+An owner-authorized answer atomically creates a linked continuation run in the
+same session. Identical retries return the same continuation; earlier commands
+are not replayed. Web calls have separate request quotas and public-network
+validation. See [Phase 8 behavior and setup](docs/phase-8.md).
+Phase 9 adds immutable checkpoint-based reviews, binary patch export and explicit
+approval hashes bound to a revision/destination. A separate durable publication
+queue creates or fast-forwards task branches and creates/updates the session PR
+through trusted GitHub APIs, including consented fork creation where permitted.
+Later edits cannot enter an already approved artifact. See [Phase 9](docs/phase-9.md)
+for permissions, recovery, bounds and account-specific verification.
+Phase 10 adds a minimal Vite/React/TypeScript browser workspace with a session
+sidebar, GitHub/development sign-in, repository and branch selection, persisted
+SSE replay, collapsible tool activity, durable question answers, review/patch
+export, revision-bound publishing approval and usage information. Fastify serves
+the compiled frontend on the API origin; Vite proxies same-origin APIs in development.
+Only the deployment's currently configured model is exposed; this phase does not
+enable unverified additional models. See [Phase 10](docs/phase-10.md).
 Existing Phase 3 filesystem sessions remain available through explicit local mode.
 
 Multiple repositories in one session, general repository creation (except the approved publishing fork flow), browser tools, live previews, browser IDE, interactive terminal, per-file publishing selection, mid-run steering, cross-session memory/RAG, multi-agent orchestration, MCP tools, scheduled tasks, LSP, user-managed skills, billing, paid tiers, shared task visibility/teams and custom compaction. Add only after explicit approval.

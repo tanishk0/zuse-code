@@ -1,0 +1,118 @@
+// Calls the same-origin API and consumes replayable SSE with a per-tab development credential only.
+import type { Activity } from "./types";
+let token = sessionStorage.getItem("zuse.development.token") ?? "";
+export function developmentToken(value: string) {
+  token = value;
+  if (value) sessionStorage.setItem("zuse.development.token", value);
+  else sessionStorage.removeItem("zuse.development.token");
+}
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+function headers(extra: Record<string, string> = {}) {
+  return { ...extra, ...(token ? { authorization: `Bearer ${token}` } : {}) };
+}
+export async function response(path: string, init: RequestInit = {}) {
+  const result = await fetch(path, {
+    ...init,
+    credentials: "same-origin",
+    headers: headers((init.headers as Record<string, string>) ?? {}),
+  });
+  if (!result.ok) {
+    const body = await result.json().catch(() => ({}));
+    if (result.status === 401 && path !== "/auth/me")
+      window.dispatchEvent(new Event("zuse:unauthorized"));
+    throw new ApiError(
+      result.status,
+      body.error ?? `Request failed (${result.status}).`,
+    );
+  }
+  return result;
+}
+export async function api<T>(
+  path: string,
+  method = "GET",
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
+  const result = await response(path, {
+    method,
+    signal,
+    ...(body === undefined
+      ? {}
+      : {
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+  });
+  return result.status === 204 ? (undefined as T) : result.json();
+}
+export async function allPages<T>(
+  path: string,
+  field: string,
+  signal?: AbortSignal,
+): Promise<T[]> {
+  const values: T[] = [];
+  for (let page: number | null = 1; page;) {
+    const data: { nextPage: number | null; [key: string]: unknown } = await api(
+      `${path}${path.includes("?") ? "&" : "?"}page=${page}`,
+      "GET",
+      undefined,
+      signal,
+    );
+    values.push(...(data[field] as T[]));
+    page = data.nextPage;
+    if (page && page > 100)
+      throw new Error("Too many results. Narrow your selection.");
+  }
+  return values;
+}
+export function mergeEvents(current: Activity[], incoming: Activity[]) {
+  return [
+    ...new Map(
+      [...current, ...incoming].map((item) => [item.sequence, item]),
+    ).values(),
+  ].sort((a, b) => (BigInt(a.sequence) < BigInt(b.sequence) ? -1 : 1));
+}
+export async function readStream(
+  run: string,
+  after: string,
+  signal: AbortSignal,
+  receive: (event: Activity) => void,
+) {
+  const result = await response(`/runs/${run}/events?after=${after}`, {
+    signal,
+    headers: { accept: "text/event-stream" },
+  });
+  const reader = result.body!.getReader(),
+    decoder = new TextDecoder();
+  let pending = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      pending += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+      let boundary: number;
+      while ((boundary = pending.indexOf("\n\n")) !== -1) {
+        const frame = pending.slice(0, boundary);
+        pending = pending.slice(boundary + 2);
+        if (frame.startsWith("event: end")) return;
+        const data = frame
+          .split("\n")
+          .filter((line) => line.startsWith("data: "))
+          .map((line) => line.slice(6))
+          .join("\n");
+        if (data && !frame.startsWith("event:"))
+          receive(JSON.parse(data) as Activity);
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}

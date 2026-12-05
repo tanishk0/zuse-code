@@ -135,4 +135,5 @@ model responses. They do not consume paid or free-tier NVIDIA model tokens.
 An additional live NVIDIA smoke task passed through the real worker, gateway
 and Docker read tool. Its two 32,768-token reservations reconciled to 2,513 and
 2,605 reported tokens (5,118 total); the run completed and its container stopped.
-Docker isolation and GitHub authentication gates still precede a public release.
+GitHub authentication is implemented in [Phase 7](phase-7.md), with real App setup
+still required. The Docker public-isolation gate still precedes a public release.

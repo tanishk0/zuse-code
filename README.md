@@ -2,9 +2,13 @@
 # Zuse Code
 
 A TypeScript cloud coding agent built incrementally with Pi SDK **1.8.0**.
-Phases 1–6 are implemented: terminal conversations, model streaming, isolated
+Phases 1–10 are implemented: a minimal React browser workspace, terminal conversations, model streaming, isolated
 Docker tools, saved-session recovery, a PostgreSQL/S3-backed API, Redis/BullMQ workers,
-and a trusted model gateway with durable quotas.
+and a trusted model gateway with durable quotas. GitHub App OAuth and repository
+sessions are available after [App registration and configuration](docs/phase-7.md).
+Worker agents also have [web search/fetch and durable user questions](docs/phase-8.md).
+[Saved reviews, patch export and approved publishing](docs/phase-9.md) are available
+through the API and [browser UI](docs/phase-10.md); publishing requires additional GitHub App write permissions.
 Pi owns the agent loop and context management.
 
 ## Run
@@ -17,10 +21,18 @@ npm ci --ignore-scripts
 npm run infra:up
 npm run setup:local
 npm run sandbox:build
+npm run build
 npm run api
 # In a separate terminal:
 npm run worker
 ```
+
+Open **http://127.0.0.1:3001** for the built UI. Development mode asks for the
+local `ZUSE_API_TOKEN` from your ignored `.env`; the credential is kept in this
+browser tab's session storage. GitHub mode uses HTTP-only login cookies instead.
+For frontend hot reload, run `npm run ui` and open **http://127.0.0.1:5173**.
+GitHub development must set `ZUSE_PUBLIC_ORIGIN` and the registered OAuth callback
+to that same frontend origin. See [Phase 10](docs/phase-10.md) for setup and tests.
 
 `setup:local` preserves existing settings and generates missing development
 infrastructure settings and a private API token. Set `ZUSE_API_KEY` and
@@ -105,6 +117,9 @@ executor directly using built-in type stripping.
 - `src/api/`: Fastify routes, development authentication and durable run submission.
 - `src/jobs/`: durable outbox publication, BullMQ delivery, worker leases, fencing and crash reconciliation.
 - `src/quotas/`: trusted streaming gateway, PostgreSQL token/compute/storage budgets and legacy object inventory.
+- `src/github/`: OAuth, encrypted GitHub credentials, repository authorization and disposable Git import.
+- `src/web/`, `src/tools/`, `src/interactions/`: trusted web access, Pi tool adapters and durable questions/answers.
+- `src/review/`, `src/publishing/`: immutable Git reviews, binary patches, explicit approvals and durable GitHub publication.
 - `compose.yaml`: local PostgreSQL, S3-compatible RustFS and Redis services with persistent volumes.
 - `docker/sandbox/executor.ts`: executes Pi's read/write/edit/bash/grep/find/ls implementations in Linux.
 - `docker/sandbox/cleanup.ts`: terminates tool processes, including detached children, while preserving the container's idle PID 1.
@@ -187,13 +202,14 @@ A live smoke test also passed with the configured NVIDIA model
 Model availability and behavior can vary; this is an observation, not a hard-coded default.
 
 The API defaults to `127.0.0.1:3001` with a development bearer token from `.env`.
-It accepts trusted workspace aliases until GitHub integration is added. **Agent
+Development mode accepts trusted workspace aliases. GitHub mode uses browser
+sessions and authorized repository selection; see [Phase 7 setup](docs/phase-7.md). **Agent
 runs now execute in a separate BullMQ worker** and survive API shutdown. See
 [Phase 5 operation and guarantees](docs/phase-5.md) and [Phase 6 quotas](docs/phase-6.md).
 The API/worker path enforces quotas; the direct CLI remains unmetered trusted development tooling.
-GitHub OAuth/App access, web tools, SSE
-and frontend UI remain later phases; the API is not ready for arbitrary public users.
+The browser consumes persisted SSE activity with reconnect/replay. The project
+still requires the isolation and deployment work described in the spec before public access.
 
-Current dependency check: npm reports two moderate transitive advisories through
-`standardwebhooks` / `@stablelib/ed25519`; the compatible `npm audit fix` did not
-resolve them. Review before deployment; this prototype does not use webhooks.
+Current dependency check reports four existing findings: two moderate entries through
+`standardwebhooks` / `@stablelib/ed25519` and two low entries through Pi's pinned
+`minimatch`. Pi remains at 1.8.0; review these dependencies before deployment.
