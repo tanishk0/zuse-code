@@ -137,8 +137,8 @@ export function Timeline({
               {run.error && <p className="notice error">{run.error}</p>}
               {run.status === "timed_out" && (
                 <p className="notice">
-                  The run reached its time limit. Send a follow-up to continue
-                  from the last saved workspace.
+                  A connection or operation timed out. Send a follow-up to
+                  continue from the last saved workspace.
                 </p>
               )}
               {run.status === "cancelled" && (
