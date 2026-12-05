@@ -85,7 +85,7 @@ GitHub OAuth authenticates the user; it does not by itself grant a GitHub App ac
 - Ask-user supports a question, optional choices and a free-text answer. Persist pending questions and answers. A waiting run must remain answerable after browser reconnect or idle compute shutdown; reconstruct the interaction without replaying prior tool side effects. Verify the pinned Pi integration supports this lifecycle before implementation.
 - Do not accept new coding instructions during an active run; answering its pending question and stopping it remain available. Follow-ups after execution ends reuse saved history and workspace. V1 memory is Pi's built-in per-session history and context compaction; no cross-session memory system.
 - Provide two or three configured tool-capable models through the trusted gateway. Verify endpoint compatibility with pinned Pi before enabling each model. Keep model access in trusted infrastructure; never expose model credentials, GitHub tokens, database credentials or host secrets in the sandbox.
-- Sandboxes run as non-root with CPU, memory, disk, process and wall-clock limits. No Docker socket, arbitrary host filesystem mounts or privileged mode. Use controlled workspace storage and checkpoint transfer.
+- Sandboxes run as non-root with CPU, memory, disk and process limits. No Docker socket, arbitrary host filesystem mounts or privileged mode. Use controlled workspace storage and checkpoint transfer. Active work has no overall elapsed-time deadline or hourly/daily compute-time quota, for all authentication modes.
 - Cancellation, timeout and deletion stop remaining task processes. Browser disconnection never cancels execution. An actively executing agent is not considered idle merely because the browser is closed.
 - Stop idle compute after 15 minutes, including when waiting for input, while preserving data needed to continue. Save workspace checkpoints after completed turns and before idle shutdown or publishing; persist Pi history in trusted storage. During long runs, take periodic consistent checkpoints at safe boundaries without racing file mutations.
 - Restore the last valid workspace checkpoint into a new sandbox after compute loss and associate it with the durable Pi history. Mark interrupted runs as failed; do not automatically replay partially executed commands. Users continue by answering a preserved question or sending a new instruction as appropriate; a separate Resume button is not required. Explain that work after the last successful checkpoint may be lost and retain checkpoint provenance so history is not mistaken for proof that an edit survived.
@@ -99,8 +99,8 @@ No pricing, billing or paid tiers in V1. Built-in models and compute are funded 
 - Initial allowance: **500,000 input + output tokens per user per week** across all sessions and models. Also enforce a smaller hourly allowance; its value and reset semantics must be chosen before deployment.
   Phase 6 defaults to 50,000/hour, with UTC calendar-hour and Monday-week resets; both allowances are configurable. Each call conservatively reserves the full configured context window, then reconciles reported total tokens. Uncertain or missing usage retains the reservation.
 - Enforce provider request-rate and concurrency limits globally, independently from token allowances. Verify the actual NVIDIA account/model limits rather than assuming a rate from this document.
-- Configure per-user active-run, hourly/daily compute, run-duration, saved-workspace and storage limits, plus deployment-wide sandbox concurrency limits. Exact values remain configurable; one active agent run per user is the initial concurrency policy.
-- Bound each sandbox's CPU, RAM, disk and process usage, and bound tool execution time and stored output.
+- Configure per-user active-run, saved-workspace and storage limits, plus deployment-wide sandbox concurrency limits. One active agent run per user is the initial concurrency policy. Compute time is informational telemetry only; do not reserve runtime or reject active work based on elapsed-time budgets.
+- Bound each sandbox's CPU, RAM, disk, process usage and stored output. No default command deadline cuts off quiet active builds or tests. Explicit tool-call timeouts, Stop, infrastructure-failure handling and worker leases remain available. Detect model connection inactivity separately; ongoing stream data resets the watchdog and has no total request-time cap.
 - Account for usage atomically across concurrent requests. Reserve/check budget before provider calls, bound generation and reconcile actual reported usage afterward. Apply limits at the gateway, not only in the UI. Show remaining allowance or a clear limit-exceeded message.
 - Allow a deployment-level model allowlist and model-specific caps. Model choices and restrictions can change based on observed usage; paid access is out of scope.
 
@@ -161,12 +161,12 @@ Implement one milestone per request. Do not implement the next milestone until t
 
 | Milestone | Done when |
 |---|---|
-| 1. Minimal Pi agent | A TypeScript CLI uses the pinned SDK and one configurable model, streams activity, modifies/tests a trusted local fixture, retains in-process follow-up context, and supports cancellation/deadlines. Local tools are development-only. Validate NVIDIA compatibility with a live configured model; scripted endpoint tests alone do not satisfy that check. |
+| 1. Minimal Pi agent | A TypeScript CLI uses the pinned SDK and one configurable model, streams activity, modifies/tests a trusted local fixture, retains in-process follow-up context, and supports cancellation. Active work has no wall-clock deadline. Local tools are development-only. Validate NVIDIA compatibility with a live configured model; scripted endpoint tests alone do not satisfy that check. |
 | 2. Remote sandbox tools | Pi runs outside Docker; remote read/write/edit/grep/find/bash operations act only inside isolated workspaces, with cancellation, output limits and cleanup. |
 | 3. Workspace persistence | Checkpoints, durable Pi history, 15-minute idle shutdown and container replacement preserve saved files and conversation without replaying interrupted commands. |
 | 4. Sessions and runs | PostgreSQL migrations and APIs create sessions, run instructions, expose history and accept follow-ups; concurrent active runs are rejected. |
 | 5. Durable execution | BullMQ workers, leases and atomic transitions handle duplicate delivery, cancellation, timeouts and crashes. Browser disconnection does not stop work. |
-| 6. Model gateway and quotas | Protected model credentials, weekly/hourly limits, compute caps and global provider throttling hold under concurrent requests. |
+| 6. Model gateway and quotas | Protected model credentials, weekly/hourly token limits, concurrency caps and global provider throttling hold under concurrent requests. Active streams retain their slots through renewable fenced leases; compute time is informational, without elapsed-time quotas. |
 | 7. GitHub identity and access | OAuth/App authorization, private task ownership, repository/branch selection and authorized cloning work; invalid access is rejected. |
 | 8. Remaining agent tools | Web search, web fetch and durable ask-user interactions work, including answering after reconnect or idle sandbox shutdown. |
 | 9. Review and publishing | Accurate diffs and patches include added/modified/deleted files; explicit approval publishes the reviewed revision to a new/existing PR, including permitted forks. No unapproved push occurs. |
@@ -187,7 +187,7 @@ brokers read-only authenticated cloning; the coding sandbox stays offline and
 credential-free. Real OAuth/private cloning need the user's App registration.
 See [Phase 7 setup and boundaries](docs/phase-7.md).
 Phase 6 adds a trusted gateway module in the worker via Pi's streaming hook,
-PostgreSQL token/storage ledgers, configurable compute/concurrency/workspace
+PostgreSQL token/storage ledgers, informational compute telemetry and configurable concurrency/workspace
 admission and owner-scoped `GET /usage`. See [Phase 6](docs/phase-6.md) for exact
 reset, reservation, crash and legacy-development-CLI semantics. The deployment's
 single configured model is currently the allowlist; additional models are not yet registered.

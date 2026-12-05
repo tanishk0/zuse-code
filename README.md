@@ -102,7 +102,7 @@ credentials. Both sides pin Pi 1.8.0; the base image is pinned by digest and the
 image's npm dependencies use their own lockfile. Node 22 runs the small TypeScript
 executor directly using built-in type stripping.
 
-- `src/agent.ts`: model/session configuration, remote-tool allowlist, deadlines and cancellation.
+- `src/agent.ts`: model/session configuration, remote-tool allowlist and explicit cancellation without active-run deadlines.
 - `src/events.ts`: stable assistant/tool events, bounded display text, best-effort key redaction; no thinking blocks.
 - `src/cli.ts`: terminal chat, backend selection, interrupts and lifecycle cleanup.
 - `src/sandbox/docker.ts`: workspace import, container lifecycle and remote Pi tool definitions.
@@ -116,7 +116,7 @@ executor directly using built-in type stripping.
 - `src/storage/s3.ts`: bounded S3 uploads/downloads and object cleanup.
 - `src/api/`: Fastify routes, development authentication and durable run submission.
 - `src/jobs/`: durable outbox publication, BullMQ delivery, worker leases, fencing and crash reconciliation.
-- `src/quotas/`: trusted streaming gateway, PostgreSQL token/compute/storage budgets and legacy object inventory.
+- `src/quotas/`: trusted streaming gateway, PostgreSQL token/storage budgets, informational compute telemetry and legacy object inventory.
 - `src/github/`: OAuth, encrypted GitHub credentials, repository authorization and disposable Git import.
 - `src/web/`, `src/tools/`, `src/interactions/`: trusted web access, Pi tool adapters and durable questions/answers.
 - `src/review/`, `src/publishing/`: immutable Git reviews, binary patches, explicit approvals and durable GitHub publication.
@@ -143,8 +143,8 @@ A completed run means execution ended; it does not guarantee a solved task.
 | Processes | 128 |
 | Writable workspace | 256 MiB tmpfs, owned by UID 1000; permits executable build/test scripts |
 | Temporary files | 64 MiB tmpfs |
-| Tool duration | 30 seconds by default; adapter configurable up to 120 seconds |
-| Run duration | 120 seconds by default; `ZUSE_RUN_TIMEOUT_MS` |
+| Tool duration | No default deadline; explicit tool-call timeouts and Stop are supported |
+| Run duration | No active-run deadline or hourly/daily compute-time quota |
 | Tool transport output | 2 MiB per call |
 | Imported workspace | 2 MiB/file, 32 MiB total, 5,000 files |
 

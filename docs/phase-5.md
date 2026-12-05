@@ -95,8 +95,9 @@ containers on the matching Docker execution host and only when it can acquire
 the session lock. An unreachable host or a still-held advisory lock leaves the
 run blocked rather than claiming its sandbox stopped. Full cross-host container
 control, deployment supervision and operator recovery tooling remain deployment
-work. Run deadlines include restoration and cleanup; bounded archive transfer or
-process termination may delay the terminal status while cleanup is confirmed.
+work. Active runs have no elapsed-time deadline. Cancellation and lease-loss
+cleanup remain mandatory; bounded archive transfer or process termination may
+delay the terminal status while cleanup is confirmed.
 
 ## Verification
 
