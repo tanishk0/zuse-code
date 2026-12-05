@@ -100,7 +100,9 @@ test("GitHub login, permission intersection, session isolation and revoked queue
     const before = requests.length;
     assert.equal((await app.inject({ url: `/auth/github/callback?code=${name}&state=${state}`, headers: { cookie: `${auth.stateCookie}=wrong` } })).statusCode, 400);
     assert.equal(requests.length, before);
-    const complete = await app.inject({ url: `/auth/github/callback?code=${name}&state=${state}`, headers: { cookie: stateCookie } });
+    const wrongIssuer = await app.inject({ url: `/auth/github/callback?code=${name}&state=${state}&iss=${encodeURIComponent("https://example.invalid/login/oauth")}`, headers: { cookie: stateCookie } });
+    assert.equal(wrongIssuer.statusCode, 400); assert.equal(requests.length, before);
+    const complete = await app.inject({ url: `/auth/github/callback?code=${name}&state=${state}&iss=${encodeURIComponent("https://github.com/login/oauth")}`, headers: { cookie: stateCookie } });
     assert.equal(complete.statusCode, 302, complete.body);
     assert.equal((await app.inject({ url: `/auth/github/callback?code=${name}&state=${state}`, headers: { cookie: stateCookie } })).statusCode, 400);
     const cookie = (complete.headers["set-cookie"] as string[]).find((value) => value.startsWith(`${auth.sessionCookie}=`))!.split(";")[0]!;

@@ -41,9 +41,10 @@ export function createApp(service: SessionService, identities: ReadonlyMap<strin
     if (!github) throw new HttpError(503, "GitHub login is not configured.");
     const login = await github.begin(); return reply.header("set-cookie", login.cookie).redirect(login.url);
   });
-  app.get<{ Querystring: { code?: string; state?: string; error?: string } }>("/auth/github/callback", { schema: { querystring: {
+  app.get<{ Querystring: { code?: string; state?: string; error?: string; iss?: string } }>("/auth/github/callback", { schema: { querystring: {
     type: "object", additionalProperties: false, properties: { code: { type: "string", minLength: 1, maxLength: 1024 },
-      state: { type: "string", maxLength: 128 }, error: { type: "string", maxLength: 200 }, error_description: { type: "string", maxLength: 2000 }, error_uri: { type: "string", maxLength: 2000 } },
+      state: { type: "string", maxLength: 128 }, iss: { type: "string", enum: ["https://github.com/login/oauth"] },
+      error: { type: "string", maxLength: 200 }, error_description: { type: "string", maxLength: 2000 }, error_uri: { type: "string", maxLength: 2000 } },
   } } }, async (request, reply) => {
     if (!github) throw new HttpError(503, "GitHub login is not configured.");
     const { code, state } = request.query;
