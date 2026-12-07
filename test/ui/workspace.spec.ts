@@ -300,6 +300,327 @@ test("repository selection creates the correct independent session and starts th
     page.getByRole("heading", { name: "Fix the parser edge case" }),
   ).toBeVisible();
 });
+test("branded new-task form supports public repositories and narrow screens", async ({
+  page,
+}, info) => {
+  await fixture(page);
+  await page.goto("/");
+  const brand = page.locator(".sidebar .brand-logo");
+  await expect(brand).toBeVisible();
+  await expect
+    .poll(() => brand.evaluate((image: HTMLImageElement) => image.naturalWidth))
+    .toBeGreaterThan(0);
+  await page
+    .getByRole("textbox", { name: "Repository", exact: true })
+    .fill("https://github.com/tanis/zuse-code");
+  await page.getByRole("button", { name: "Load branches" }).click();
+  await expect(
+    page.getByRole("combobox", { name: "Branch", exact: true }),
+  ).toHaveValue("main");
+  const start = page.getByRole("button", { name: "Start session" });
+  await expect(start).toBeEnabled();
+  await page.screenshot({
+    path: info.outputPath("desktop-home.png"),
+    fullPage: true,
+    animations: "disabled",
+  });
+
+  for (const viewport of [
+    { width: 768, height: 1024 },
+    { width: 390, height: 844 },
+    { width: 320, height: 740 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await expect(
+      page.getByRole("heading", { name: "What are we building?" }),
+    ).toBeVisible();
+    await start.scrollIntoViewIfNeeded();
+    const bounds = await start.boundingBox();
+    expect(bounds).not.toBeNull();
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(viewport.width);
+    expect(
+      await page.evaluate(() => {
+        const home = document.querySelector(".home")!;
+        return (
+          document.documentElement.scrollWidth <= innerWidth &&
+          home.scrollWidth <= home.clientWidth
+        );
+      }),
+    ).toBe(true);
+    if (viewport.width === 390) {
+      await expect(page.locator(".sidebar")).toBeHidden();
+      await page.screenshot({
+        path: info.outputPath("mobile-home.png"),
+        fullPage: true,
+        animations: "disabled",
+      });
+    }
+  }
+  const menu = page.getByRole("button", { name: "Toggle sessions" });
+  await menu.click();
+  await expect(menu).toHaveAttribute("aria-expanded", "true");
+  await expect(brand).toBeVisible();
+  await page
+    .getByRole("button", { name: "Close sidebar" })
+    .click({ position: { x: 310, y: 350 } });
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+});
+
+test("drawer follows a drag, reverses with the pointer, and returns keyboard focus", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fixture(page);
+  await page.goto("/");
+  const menu = page.getByRole("button", { name: "Toggle sessions" });
+  const drawer = page.locator(".sidebar");
+  const grip = page.locator(".drawer-drag-zone");
+  await menu.click();
+  await expect(
+    page.getByRole("button", { name: "Close sessions" }),
+  ).toBeFocused();
+  await expect
+    .poll(() => drawer.evaluate((element) => element.getBoundingClientRect().x))
+    .toBeGreaterThan(-0.5);
+  const bounds = (await grip.boundingBox())!;
+  const x = bounds.x + bounds.width / 2,
+    y = bounds.y + bounds.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 90, y, { steps: 6 });
+  expect(
+    await drawer.evaluate((element) => element.getBoundingClientRect().x),
+  ).toBeCloseTo(-90, 0);
+  await page.mouse.move(x - 30, y, { steps: 4 });
+  expect(
+    await drawer.evaluate((element) => element.getBoundingClientRect().x),
+  ).toBeCloseTo(-30, 0);
+  await page.mouse.up();
+  await expect(menu).toHaveAttribute("aria-expanded", "true");
+  await expect
+    .poll(() => drawer.evaluate((element) => element.getBoundingClientRect().x))
+    .toBeGreaterThan(-0.5);
+  await page.screenshot({
+    path: info.outputPath("mobile-drawer.png"),
+    fullPage: true,
+  });
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+  await expect(page.locator(".workspace")).not.toHaveAttribute("inert");
+  await expect(menu).toBeFocused();
+
+  await menu.click();
+  await expect
+    .poll(() => drawer.evaluate((element) => element.getBoundingClientRect().x))
+    .toBeGreaterThan(-0.5);
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.getByRole("button", { name: "Sign out" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(
+    page.getByRole("button", { name: "Close sessions" }),
+  ).toBeFocused();
+  const next = (await grip.boundingBox())!;
+  await page.mouse.move(next.x + next.width / 2, y);
+  await page.mouse.down();
+  await page.mouse.move(next.x - 190, y, { steps: 8 });
+  await page.mouse.up();
+  await expect(drawer).toBeHidden();
+  await expect(menu).toHaveAttribute("aria-expanded", "false");
+});
+
+test("motion, transparency and contrast preferences keep the drawer usable", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const client = await page.context().newCDPSession(page);
+  await client.send("Emulation.setEmulatedMedia", {
+    features: [
+      { name: "prefers-reduced-motion", value: "reduce" },
+      { name: "prefers-reduced-transparency", value: "reduce" },
+      { name: "prefers-contrast", value: "more" },
+    ],
+  });
+  await fixture(page);
+  await page.goto("/");
+  const menu = page.getByRole("button", { name: "Toggle sessions" });
+  await menu.click();
+  const drawer = page.locator(".sidebar");
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toHaveCSS("backdrop-filter", "none");
+  expect(
+    await drawer.evaluate((element) => element.getBoundingClientRect().x),
+  ).toBe(0);
+  await expect(page.locator(".workspace")).toHaveAttribute("inert");
+  await page.keyboard.press("Escape");
+  await expect(drawer).toBeHidden();
+  await expect(menu).toBeFocused();
+  await page.screenshot({
+    path: info.outputPath("accessible-home.png"),
+    fullPage: true,
+  });
+});
+
+test("new-task form reflows with enlarged system text", async ({
+  page,
+}, info) => {
+  await fixture(page);
+  await page.goto("/");
+  await page.getByRole("heading", { name: "What are we building?" }).waitFor();
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "200%";
+  });
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 960 });
+    expect(
+      await page
+        .locator(".home")
+        .evaluate((element) => element.scrollWidth <= element.clientWidth),
+    ).toBe(true);
+    await page
+      .getByRole("button", { name: "Start session" })
+      .scrollIntoViewIfNeeded();
+    const bounds = (await page
+      .getByRole("button", { name: "Start session" })
+      .boundingBox())!;
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
+  }
+  await page.screenshot({
+    path: info.outputPath("large-text-home.png"),
+    fullPage: true,
+  });
+});
+
+test("keyboard drawer commands settle immediately without animated feedback", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fixture(page);
+  await page.goto("/");
+  const menu = page.getByRole("button", { name: "Toggle sessions" });
+  await menu.focus();
+  await page.keyboard.press("Enter");
+  expect(
+    await page
+      .locator(".sidebar")
+      .evaluate((element) => element.getBoundingClientRect().x),
+  ).toBe(0);
+  await expect(page.locator("html")).toHaveAttribute("data-input", "keyboard");
+  await expect(page.getByRole("button", { name: "Close sessions" })).toHaveCSS(
+    "transition-duration",
+    "0s",
+  );
+  await page.keyboard.press("Escape");
+  expect(await page.locator(".sidebar").getAttribute("data-present")).toBe(
+    "false",
+  );
+  await expect(menu).toBeFocused();
+});
+
+test("loading labels keep source and task controls in place", async ({
+  page,
+}) => {
+  await fixture(page, { empty: true });
+  let branchesReady!: () => void, sessionReady!: () => void;
+  const branchesGate = new Promise<void>((resolve) => {
+    branchesReady = resolve;
+  });
+  const sessionGate = new Promise<void>((resolve) => {
+    sessionReady = resolve;
+  });
+  await page.route("**/github/branches?**", async (route) => {
+    await branchesGate;
+    await route.fallback();
+  });
+  await page.route("**/sessions", async (route) => {
+    if (route.request().method() === "POST") await sessionGate;
+    await route.fallback();
+  });
+  await page.goto("/");
+  await page
+    .getByRole("textbox", { name: "Repository", exact: true })
+    .fill("tanis/zuse-code");
+  const load = page.locator(".load-branches");
+  // Layout width excludes the intentional transform used for press feedback.
+  const before = await load.evaluate((element) => element.offsetWidth);
+  const sourceBefore = (await page
+    .locator(".repository-row .source-control")
+    .boundingBox())!;
+  await load.click();
+  await expect(load).toHaveAttribute("aria-busy", "true");
+  expect(await load.evaluate((element) => element.offsetWidth)).toBe(before);
+  expect(
+    (await page.locator(".repository-row .source-control").boundingBox())!
+      .width,
+  ).toBeCloseTo(sourceBefore.width, 1);
+  branchesReady();
+  await expect(
+    page.getByRole("combobox", { name: "Branch", exact: true }),
+  ).toHaveValue("main");
+  const start = page.locator(".start-task");
+  await expect(start).toBeEnabled();
+  const startBefore = await start.evaluate((element) => element.offsetWidth);
+  await start.click();
+  await expect(start).toHaveAttribute("aria-busy", "true");
+  expect(await start.evaluate((element) => element.offsetWidth)).toBe(
+    startBefore,
+  );
+  sessionReady();
+  await expect(page).toHaveURL(`/chat/${sid}`);
+});
+
+test("tablet touch controls avoid sticky hover and keep session actions reachable", async ({
+  browser,
+}, info) => {
+  const context = await browser.newContext({
+    viewport: { width: 820, height: 960 },
+    hasTouch: true,
+    isMobile: true,
+  });
+  const page = await context.newPage();
+  try {
+    await fixture(page);
+    await page.goto("/");
+    const newTask = page.getByRole("button", { name: "New task", exact: true });
+    await expect(newTask).toBeVisible();
+    const color = await newTask.evaluate(
+      (element) => getComputedStyle(element).backgroundColor,
+    );
+    await newTask.tap();
+    await expect(newTask).toHaveCSS("background-color", color);
+    await page
+      .getByRole("button", { name: "Rename Fix the parser edge case" })
+      .tap();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.getByRole("button", { name: "Close dialog" }).tap();
+    await page.screenshot({
+      path: info.outputPath("tablet-touch.png"),
+      fullPage: true,
+      animations: "disabled",
+    });
+  } finally {
+    await context.close();
+  }
+});
+
+test("dragging from inside a dialog to the backdrop does not dismiss it", async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Weekly allowance" }).click();
+  const title = page.getByRole("heading", { name: "Usage & limits" });
+  await title.hover();
+  const bounds = (await title.boundingBox())!;
+  await page.mouse.move(bounds.x + 8, bounds.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(5, 5, { steps: 4 });
+  await page.mouse.up();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.mouse.click(5, 5);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
 test("Connect GitHub navigates in the same tab without relying on a popup", async ({
   page,
 }) => {
@@ -475,6 +796,13 @@ test("review exports the exact patch and requires fork consent before approval",
     page.getByRole("button", { name: "Approve & create PR" }),
   ).toBeDisabled();
   await page.getByRole("checkbox").check();
+  const panelHeading = (await page.locator(".panel-heading").boundingBox())!;
+  const exportButton = (await page
+    .getByRole("button", { name: "Export patch" })
+    .boundingBox())!;
+  expect(exportButton.y).toBeGreaterThanOrEqual(
+    panelHeading.y + panelHeading.height,
+  );
   await page.screenshot({
     path: info.outputPath("review.png"),
     fullPage: true,
