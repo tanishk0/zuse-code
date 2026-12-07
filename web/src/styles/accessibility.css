@@ -1,0 +1,90 @@
+@media (prefers-reduced-motion: reduce) {
+  .primary:active,
+  .new-session:active,
+  .quiet:active,
+  .icon-button:active,
+  .send-button:active,
+  a.button:active {
+    transform: none;
+  }
+  .status-dot.running {
+    animation: none;
+    box-shadow: 0 0 0 3px #c5b7861f;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .sidebar,
+  .session-header,
+  .panel-heading,
+  .mobile-menu,
+  .review-panel {
+    background: #171c18;
+    backdrop-filter: none;
+  }
+  dialog {
+    background: #1d221e;
+    backdrop-filter: none;
+  }
+  dialog::backdrop {
+    background: #000b;
+    backdrop-filter: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --muted: #c3ccc0;
+    --border: #8b9a84;
+    --material-edge: #8b9a84;
+  }
+  .sidebar,
+  .session-header,
+  .panel-heading,
+  .mobile-menu,
+  .review-panel,
+  dialog {
+    background: #101510;
+    backdrop-filter: none;
+  }
+  .session-header,
+  .panel-heading {
+    border-bottom: 1px solid var(--border);
+  }
+  .session-header::after,
+  .panel-heading::after {
+    display: none;
+  }
+  .source-control,
+  .composer,
+  .quiet,
+  dialog {
+    border-color: var(--border);
+  }
+  input::placeholder,
+  textarea::placeholder,
+  .home-footnote,
+  .sidebar-label,
+  .account small,
+  .session-link small {
+    color: #c3ccc0;
+  }
+  .source-control,
+  .composer,
+  .session-link.active {
+    background: #151e15;
+  }
+}
+
+@media (forced-colors: active) {
+  button,
+  .source-control,
+  .composer,
+  .session-link.active,
+  dialog {
+    border: 1px solid ButtonText;
+  }
+  .session-link.active {
+    outline: 1px solid Highlight;
+  }
+}

@@ -1,0 +1,180 @@
+import { useCallback, useEffect, useState } from "react";
+import { api } from "../lib/api";
+import { Icon } from "../components/Icon";
+import { Modal } from "../components/Modal";
+import { Sidebar } from "../components/layout/Sidebar";
+import { LoginPage } from "../features/auth/LoginPage";
+import { useAuth } from "../features/auth/hooks/useAuth";
+import { NewSession } from "../features/sessions/NewSession";
+import { SessionView } from "../features/sessions/SessionView";
+import {
+  SessionManagementDialog,
+  type SessionManagement,
+} from "../features/sessions/components/SessionManagementDialog";
+import { UsageDetails } from "../features/usage/UsageDetails";
+import type { Session, Usage } from "../types";
+import { useInputModality } from "../hooks/useInputModality";
+
+function currentSession() {
+  return location.pathname.match(/^\/chat\/([a-f0-9-]{36})$/i)?.[1] ?? "";
+}
+export function App() {
+  useInputModality();
+  const auth = useAuth();
+  const { user } = auth;
+  const [sessions, setSessions] = useState<Session[]>([]),
+    [selected, setSelected] = useState(currentSession);
+  const [usage, setUsage] = useState<Usage>(),
+    [showUsage, setShowUsage] = useState(false),
+    [sidebar, setSidebar] = useState(false),
+    [sidebarPresent, setSidebarPresent] = useState(false);
+  const [error, setError] = useState(""),
+    [initialError, setInitialError] = useState(""),
+    [initialInstruction, setInitialInstruction] = useState(""),
+    [version, setVersion] = useState(0);
+  const [manage, setManage] = useState<SessionManagement>();
+  const refresh = useCallback(() => setVersion((v) => v + 1), []);
+  useEffect(() => {
+    const pop = () => {
+      setSelected(currentSession());
+      setInitialError("");
+      setInitialInstruction("");
+    };
+    window.addEventListener("popstate", pop);
+    return () => window.removeEventListener("popstate", pop);
+  }, []);
+  useEffect(() => {
+    if (!user) {
+      setSessions([]);
+      setUsage(undefined);
+      setSidebar(false);
+      setSidebarPresent(false);
+      setShowUsage(false);
+      setManage(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      try {
+        const [list, balance] = await Promise.all([
+          api<Session[]>("/sessions", "GET", undefined, controller.signal),
+          api<Usage>("/usage", "GET", undefined, controller.signal),
+        ]);
+        if (!controller.signal.aborted) {
+          setSessions(list);
+          setUsage(balance);
+          setError("");
+        }
+      } catch (e) {
+        if (!controller.signal.aborted) setError((e as Error).message);
+      } finally {
+        if (!controller.signal.aborted)
+          timer = setTimeout(() => {
+            void poll();
+          }, 10000);
+      }
+    }
+    void poll();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [user?.id, version]);
+  function navigate(id: string) {
+    history.pushState(null, "", id ? `/chat/${id}` : "/");
+    setSelected(id);
+    setSidebar(false);
+    setInitialError("");
+    setInitialInstruction("");
+  }
+  async function created(session: Session, instruction: string) {
+    setSessions((old) => [session, ...old]);
+    navigate(session.id);
+    if (instruction) {
+      try {
+        await api(`/sessions/${session.id}/runs`, "POST", { instruction });
+      } catch (e) {
+        setInitialInstruction(instruction);
+        setInitialError(
+          `Workspace created, but the task did not start: ${(e as Error).message} Your instruction is kept below for retry.`,
+        );
+      }
+    }
+    refresh();
+  }
+  if (!user) return <LoginPage auth={auth} />;
+  return (
+    <div className="app-shell">
+      <button
+        className="mobile-menu icon-button"
+        aria-label="Toggle sessions"
+        aria-expanded={sidebar}
+        aria-controls="session-sidebar"
+        onClick={() => setSidebar((v) => !v)}
+      >
+        <Icon name="menu" />
+      </button>
+      <Sidebar
+        open={sidebar}
+        onOpenChange={setSidebar}
+        onPresenceChange={setSidebarPresent}
+        user={user}
+        sessions={sessions}
+        selected={selected}
+        usage={usage}
+        navigate={navigate}
+        showUsage={() => setShowUsage(true)}
+        manage={(session, action) => setManage({ session, action })}
+        signOut={() => {
+          void auth.signOut().catch((e: Error) => setError(e.message));
+        }}
+      />
+      <div className="workspace" inert={sidebarPresent}>
+        {error && (
+          <div className="global-notice notice error" role="alert">
+            {error}
+          </div>
+        )}
+        {selected ? (
+          <SessionView
+            key={selected}
+            id={selected}
+            initialError={initialError}
+            initialInstruction={initialInstruction}
+            updated={refresh}
+          />
+        ) : (
+          <NewSession
+            user={user}
+            created={(session, instruction) => {
+              void created(session, instruction);
+            }}
+          />
+        )}
+      </div>
+      {showUsage && (
+        <Modal title="Usage & limits" close={() => setShowUsage(false)}>
+          {usage ? (
+            <UsageDetails usage={usage} />
+          ) : (
+            <p className="muted">
+              Usage is unavailable. Check the API connection.
+            </p>
+          )}
+        </Modal>
+      )}
+      {manage && (
+        <SessionManagementDialog
+          key={manage.session.id + manage.action}
+          manage={manage}
+          close={() => setManage(undefined)}
+          saved={refresh}
+          deleted={(id) => {
+            if (selected === id) navigate("");
+          }}
+        />
+      )}
+    </div>
+  );
+}

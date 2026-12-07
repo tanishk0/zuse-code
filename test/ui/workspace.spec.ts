@@ -108,7 +108,7 @@ async function fixture(
     streamCalls: 0,
   };
   await page.route(
-    /\/(auth|models|usage|workspaces|sessions|runs|questions|reviews|publications|github)(\/|\?|$)/,
+    /^https?:\/\/[^/]+\/(auth|models|usage|workspaces|sessions|runs|questions|reviews|publications|github)(\/|\?|$)/,
     async (route) => {
       const req = route.request(),
         url = new URL(req.url()),

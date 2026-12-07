@@ -1,10 +1,12 @@
 // Coordinates chat, clarification, cancellation and immutable review while preserving the ongoing product session.
 import { useEffect, useRef, useState } from "react";
-import { api } from "./api";
-import { Icon } from "./icons";
-import { ReviewPanel } from "./ReviewPanel";
+import { api } from "../../lib/api";
+import { Brand } from "../../components/Brand";
+import { Icon } from "../../components/Icon";
+import { ReviewPanel } from "../reviews/ReviewPanel";
+import { QuestionForm } from "./components/QuestionForm";
 import { Timeline } from "./Timeline";
-import { useSession } from "./useSession";
+import { useSession } from "./hooks/useSession";
 
 export function SessionView({
   id,
@@ -118,7 +120,7 @@ export function SessionView({
           <div className="timeline-inner">
             {!runs.length && (
               <div className="empty-chat">
-                <span className="agent-mark large">z</span>
+                <Brand iconOnly className="agent-mark large" />
                 <h2>Workspace ready.</h2>
                 <p className="muted">
                   Ask a question or describe a change to get started.
@@ -139,10 +141,12 @@ export function SessionView({
         </div>
         <div className="compose-area">
           {question && (
-            <form
-              className="question"
-              onSubmit={(e) => {
-                e.preventDefault();
+            <QuestionForm
+              question={question}
+              answer={answer}
+              setAnswer={setAnswer}
+              busy={busy}
+              onSubmit={() => {
                 void perform(async () => {
                   await api(`/questions/${question.id}/answer`, "POST", {
                     answer: answer.trim(),
@@ -151,36 +155,7 @@ export function SessionView({
                   pinned.current = true;
                 });
               }}
-            >
-              <div className="eyebrow">INPUT NEEDED</div>
-              <p>{question.question}</p>
-              <div className="question-options">
-                {question.options.map((option) => (
-                  <button
-                    className={`quiet ${answer === option ? "selected" : ""}`}
-                    key={option}
-                    type="button"
-                    onClick={() => setAnswer(option)}
-                  >
-                    {option}
-                  </button>
-                ))}
-              </div>
-              <div className="row">
-                <input
-                  aria-label="Answer the agent"
-                  value={answer}
-                  onChange={(e) => setAnswer(e.target.value)}
-                  maxLength={8000}
-                  placeholder="Choose an option or write an answer…"
-                  required
-                />
-                <button className="primary" disabled={busy || !answer.trim()}>
-                  Continue
-                  <Icon name="arrow" />
-                </button>
-              </div>
-            </form>
+            />
           )}
           {error && (
             <p className="notice error" role="alert">

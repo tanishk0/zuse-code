@@ -1,28 +1,8 @@
 // Renders only user-facing persisted text and collapsible tool results, with durable clarification answers.
-import Markdown from "react-markdown";
-import type { Activity, Question, Run } from "./types";
+import { Prose } from "../../components/Prose";
+import { Brand } from "../../components/Brand";
+import type { Activity, Question, Run } from "../../types";
 
-export function Prose({ text }: { text: string }) {
-  return (
-    <div className="prose">
-      <Markdown
-        skipHtml
-        components={{
-          a: ({ href, children }) => (
-            <a href={href} target="_blank" rel="noopener noreferrer">
-              {children}
-            </a>
-          ),
-          img: ({ alt }) => (
-            <span className="muted">[Image: {alt ?? "attachment"}]</span>
-          ),
-        }}
-      >
-        {text}
-      </Markdown>
-    </div>
-  );
-}
 interface TextItem {
   kind: "text";
   key: string;
@@ -104,7 +84,8 @@ export function Timeline({
             </div>
             <div className="message agent-message">
               <span className="speaker">
-                <span className="agent-mark">z</span>Zuse{" "}
+                <Brand iconOnly className="agent-mark" />
+                Zuse{" "}
                 <span className="muted small">
                   {run.status.replaceAll("_", " ")}
                 </span>

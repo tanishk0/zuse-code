@@ -1,5 +1,5 @@
 // Calls the same-origin API and consumes replayable SSE with a per-tab development credential only.
-import type { Activity } from "./types";
+import type { Activity } from "../types";
 let token = sessionStorage.getItem("zuse.development.token") ?? "";
 export function developmentToken(value: string) {
   token = value;

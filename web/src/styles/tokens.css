@@ -1,0 +1,32 @@
+:root {
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  font-size: 100%;
+  line-height: 1.5;
+  font-optical-sizing: auto;
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+  color-scheme: dark;
+  color: var(--text);
+  background: var(--bg);
+  --bg: #111212;
+  --panel: #101111;
+  --raised: #1b1d1c;
+  --border: #303332;
+  --muted: #979c98;
+  --text: #efefeb;
+  --accent: #ade8ad;
+  --accent-hover: #bff3bd;
+  --accent-soft: #ade8ad12;
+  --green: var(--accent);
+  --sidebar-width: min(17rem, 27vw);
+  --radius: 0.625rem;
+  --material-sidebar: rgb(21 25 23 / 89%);
+  --material-toolbar: rgb(23 27 25 / 84%);
+  --material-dialog: rgb(29 34 30 / 94%);
+  --material-edge: rgb(227 244 226 / 12%);
+  --chrome-height: 4.75rem;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --duration-feedback: 140ms;
+}

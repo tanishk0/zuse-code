@@ -1,0 +1,252 @@
+.brand {
+  display: block;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+.brand-logo {
+  width: 12.5rem;
+  max-width: 100%;
+  height: auto;
+}
+.brand-icon {
+  width: 2rem;
+  height: 2rem;
+}
+.app-shell {
+  display: flex;
+  height: 100dvh;
+  overflow: hidden;
+}
+.sidebar {
+  position: relative;
+  width: var(--sidebar-width);
+  flex-shrink: 0;
+  background: var(--panel);
+  border-right: 1px solid #2b2e2c;
+  display: flex;
+  flex-direction: column;
+  padding: 2.375rem 1.25rem 0;
+}
+.brand-link {
+  display: block;
+  max-width: 100%;
+  align-self: flex-start;
+  margin: 0 0.3125rem 2.5rem;
+  border-radius: 0.25rem;
+}
+.new-session {
+  display: flex;
+  align-items: center;
+  gap: 0.875rem;
+  width: 100%;
+  text-align: left;
+  padding: 0.875rem 1.0625rem;
+  border-radius: var(--radius);
+  font-size: 1rem;
+  font-weight: 550;
+  background: var(--accent);
+  color: #102014;
+  min-height: 3.125rem;
+  border-color: #b4edb0;
+  box-shadow: inset 0 1px 0 #ffffff25;
+}
+.new-session > svg {
+  width: 1.375rem;
+  height: 1.375rem;
+}
+@media (hover: hover) and (pointer: fine) {
+  .new-session:hover {
+    background: var(--accent-hover);
+  }
+}
+.sidebar-label {
+  display: flex;
+  justify-content: space-between;
+  margin: 2.1875rem 0.75rem 0.875rem;
+  color: #858b85;
+  font-size: 0.6875rem;
+  letter-spacing: 0.0875rem;
+}
+.sidebar-label > span {
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+.session-nav {
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+  padding-bottom: 1.25rem;
+}
+.session-link {
+  position: relative;
+  border-radius: 0.5rem;
+  margin-bottom: 0.4375rem;
+}
+.session-link > a {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.8125rem;
+  padding: 0.8125rem 0.75rem;
+  min-width: 0;
+  min-height: 4.75rem;
+}
+.session-link > a > svg {
+  color: #a0a6a0;
+  margin-top: 0.125rem;
+  width: 1.125rem;
+  height: 1.125rem;
+}
+.session-link > a > span:not(.status-dot) {
+  flex: 1;
+  min-width: 0;
+}
+.session-link strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #e0e3dd;
+  font-size: 0.875rem;
+  font-weight: 450;
+  line-height: 1.5;
+}
+.session-link small {
+  display: block;
+  color: #939992;
+  font-size: 0.75rem;
+  padding-right: 3.875rem;
+  margin-top: 0.3125rem;
+}
+@media (hover: hover) and (pointer: fine) {
+  .session-link:hover {
+    background: #ffffff05;
+  }
+}
+.session-link.active {
+  background: var(--accent-soft);
+}
+.session-link.active > a > svg {
+  color: var(--accent);
+}
+.session-link.active strong {
+  color: var(--accent);
+}
+.session-link .status-dot {
+  margin-top: 0.4375rem;
+}
+.session-actions {
+  display: none;
+  position: absolute;
+  right: 0.3125rem;
+  top: auto;
+  bottom: 0.375rem;
+  padding: 0.125rem;
+  background: #1b201c;
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+}
+.session-link:focus-within .session-actions {
+  display: flex;
+}
+@media (hover: hover) and (pointer: fine) {
+  .session-link:hover .session-actions {
+    display: flex;
+  }
+}
+.sidebar-empty {
+  padding: 0.375rem 0.75rem;
+  font-size: 0.75rem;
+  line-height: 1.9;
+  color: #929892;
+}
+.sidebar-bottom {
+  margin: 0 -1px;
+  padding: 1.1875rem 0.375rem 1.5rem;
+  border-top: 1px solid #242825;
+}
+.usage-button {
+  width: 100%;
+  text-align: left;
+  padding: 0;
+  font-size: 0.6875rem;
+  color: #989f98;
+}
+@media (hover: hover) and (pointer: fine) {
+  .usage-button:hover {
+    color: var(--text);
+  }
+}
+progress {
+  display: block;
+  width: 100%;
+  height: 0.1875rem;
+  border: 0;
+  border-radius: 0.3125rem;
+  margin-top: 0.6875rem;
+  background: #2a302b;
+  accent-color: var(--accent);
+  overflow: hidden;
+}
+progress::-webkit-progress-bar {
+  background: #2a302b;
+}
+progress::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: 0.3125rem;
+}
+progress::-moz-progress-bar {
+  background: var(--accent);
+}
+.account {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  margin-top: 1.5rem;
+}
+.avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.1875rem;
+  height: 2.1875rem;
+  color: var(--accent);
+  background: #ade8ad0a;
+  border: 1px solid #ade8ad40;
+  border-radius: 0.5rem;
+  font-size: 0.9375rem;
+}
+.account strong {
+  display: block;
+  font-size: 0.6875rem;
+  font-weight: 500;
+}
+.account small {
+  display: block;
+  font-size: 0.6875rem;
+  color: #929b92;
+  margin-top: 0.25rem;
+}
+.account button {
+  font-size: 0.6875rem;
+}
+.workspace {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.mobile-menu,
+.sidebar-scrim,
+.drawer-close,
+.drawer-drag-zone {
+  display: none;
+}
+.global-notice {
+  position: absolute;
+  top: 0.75rem;
+  left: 1.25rem;
+  right: 1.25rem;
+  z-index: 10;
+  box-shadow: 0 0.1875rem 1.25rem #0004;
+}

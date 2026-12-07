@@ -1,6 +1,6 @@
 // Restores persisted run timelines and pending interactions, then follows active work without replaying commands.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, mergeEvents, readStream } from "./api";
+import { api, mergeEvents, readStream } from "../../../lib/api";
 import {
   activeRun,
   type Activity,
@@ -8,7 +8,7 @@ import {
   type Question,
   type Run,
   type Session,
-} from "./types";
+} from "../../../types";
 
 export function useSession(id: string) {
   const [session, setSession] = useState<Session>();

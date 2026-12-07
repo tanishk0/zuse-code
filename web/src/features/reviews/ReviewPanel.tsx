@@ -1,15 +1,16 @@
 // Displays immutable saved diffs and recorded checks, then requires a separate explicit approval of the exact publishing plan.
 import { useEffect, useState } from "react";
-import { allPages, api, response } from "./api";
-import { Icon } from "./icons";
-import { Prose } from "./Timeline";
+import { allPages, api, response } from "../../lib/api";
+import { Icon } from "../../components/Icon";
+import { ReviewDiff } from "./components/ReviewDiff";
+import { ReviewReports } from "./components/ReviewReports";
 import {
   busyPublication,
   type Installation,
   type Publication,
   type Review,
   type Session,
-} from "./types";
+} from "../../types";
 
 export function ReviewPanel({
   session,
@@ -129,8 +130,6 @@ export function ReviewPanel({
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
   }
-  const sections = patch.split(/(?=^diff --git )/m).filter(Boolean),
-    lines = (sections[selected] ?? "").split("\n");
   const currentPlan = plan
     ? (publications.find((p) => p.id === plan.id) ?? plan)
     : undefined;
@@ -156,7 +155,7 @@ export function ReviewPanel({
         </button>
       </div>
       <div className="review-scroll">
-        <div className="row spread">
+        <div className="review-toolbar row spread">
           <button
             className="quiet"
             disabled={disabled || !!busy}
@@ -217,97 +216,13 @@ export function ReviewPanel({
                 Revision {review.revision.slice(0, 12)}
               </span>
             </div>
-            <div className="file-list" aria-label="Changed files">
-              {review.files.map((file, index) => (
-                <button
-                  key={file.path}
-                  className={`file-row ${selected === index ? "selected" : ""}`}
-                  onClick={() => setSelected(index)}
-                  title={
-                    file.previousPath
-                      ? `${file.previousPath} → ${file.path}`
-                      : file.path
-                  }
-                >
-                  <span className={`file-status ${file.status[0]}`}>
-                    {file.status[0]}
-                  </span>
-                  <span className="file-path">{file.path}</span>
-                  <span className="diff-count">
-                    {file.binary ? (
-                      "binary"
-                    ) : (
-                      <>
-                        <span className="addition">+{file.additions ?? 0}</span>{" "}
-                        <span className="deletion">−{file.deletions ?? 0}</span>
-                      </>
-                    )}
-                  </span>
-                </button>
-              ))}
-            </div>
-            {review.files.length === 0 ? (
-              <p className="muted small">
-                No changes against the starting repository.
-              </p>
-            ) : (
-              <div className="diff" aria-label="Code diff">
-                {lines.slice(0, 2000).map((line, index) => (
-                  <div
-                    key={index}
-                    className={
-                      line.startsWith("+") && !line.startsWith("+++")
-                        ? "diff-add"
-                        : line.startsWith("-") && !line.startsWith("---")
-                          ? "diff-remove"
-                          : line.startsWith("@@")
-                            ? "diff-hunk"
-                            : ""
-                    }
-                  >
-                    <span className="line-number">{index + 1}</span>
-                    <code>{line || " "}</code>
-                  </div>
-                ))}
-                {lines.length > 2000 && (
-                  <p className="notice">
-                    Preview limited to 2,000 lines. Export the complete patch
-                    for the full diff.
-                  </p>
-                )}
-              </div>
-            )}
-            {review.agentReport && (
-              <details className="report">
-                <summary>Agent summary</summary>
-                <Prose text={review.agentReport} />
-              </details>
-            )}
-            <details className="report">
-              <summary>
-                Recorded commands & results{" "}
-                <span className="muted">
-                  ({review.verification.commands.length})
-                </span>
-              </summary>
-              <p className="muted small">{review.verification.note}</p>
-              {review.verification.commands.map((command, index) => (
-                <details className="tool" key={index}>
-                  <summary>
-                    <span
-                      className={`status-dot ${command.toolError ? "failed" : "completed"}`}
-                    />
-                    <code>{command.command}</code>
-                  </summary>
-                  <pre>{command.output || "No output recorded."}</pre>
-                </details>
-              ))}
-              {!review.verification.commands.length && (
-                <p className="muted">
-                  No shell commands were recorded for this saved review.
-                </p>
-              )}
-            </details>
+            <ReviewDiff
+              review={review}
+              patch={patch}
+              selected={selected}
+              setSelected={setSelected}
+            />
+            <ReviewReports review={review} />
             {!source && (
               <p className="notice">
                 This is a development workspace. Export a patch; GitHub
