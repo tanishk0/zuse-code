@@ -5,6 +5,107 @@ import { createApp } from "../src/api/app.js";
 import type { SessionService } from "../src/api/service.js";
 import type { GitHubAuth } from "../src/github/auth.js";
 
+test("GitHub login reuses a valid browser session and starts OAuth only for unauthenticated users", async () => {
+  let starts = 0;
+  const github = {
+    client: { settings: { origin: "http://127.0.0.1:3001" } },
+    async identity(cookie?: string) {
+      return cookie === "zuse_session=valid-session" ? "test-owner" : undefined;
+    },
+    async begin() {
+      starts++;
+      return {
+        url: "https://github.com/login/oauth/authorize?state=test-state",
+        cookie: "zuse_oauth=test-binding; HttpOnly; SameSite=Lax; Path=/",
+      };
+    },
+  } as unknown as GitHubAuth;
+  const service = {
+    repository: {},
+    async close() {},
+  } as unknown as SessionService;
+  const app = createApp(service, new Map(), github);
+  try {
+    const signedIn = await app.inject({
+      url: "/auth/github/login",
+      headers: { host: "127.0.0.1:3001", cookie: "zuse_session=valid-session" },
+    });
+    assert.equal(signedIn.statusCode, 302);
+    assert.equal(signedIn.headers.location, "http://127.0.0.1:3001/");
+    assert.equal(signedIn.headers["set-cookie"], undefined);
+    assert.equal(starts, 0);
+
+    for (const cookie of [
+      undefined,
+      "zuse_session=expired-session",
+      "zuse_session=invalid-session",
+    ]) {
+      const signedOut = await app.inject({
+        url: "/auth/github/login",
+        headers: { host: "127.0.0.1:3001", ...(cookie ? { cookie } : {}) },
+      });
+      assert.equal(signedOut.statusCode, 302);
+      assert.equal(
+        signedOut.headers.location,
+        "https://github.com/login/oauth/authorize?state=test-state",
+      );
+      assert.match(
+        String(signedOut.headers["set-cookie"]),
+        /zuse_oauth=test-binding/,
+      );
+    }
+    assert.equal(starts, 3);
+  } finally {
+    await app.close();
+  }
+});
+
+test("GitHub login switches to the callback host before setting its state cookie", async () => {
+  let starts = 0;
+  const github = {
+    client: { settings: { origin: "http://127.0.0.1:3001" } },
+    async identity() {
+      return undefined;
+    },
+    async begin() {
+      starts++;
+      return {
+        url: "https://github.com/login/oauth/authorize?state=test-state",
+        cookie: "zuse_oauth=test-binding; HttpOnly; SameSite=Lax; Path=/",
+      };
+    },
+  } as unknown as GitHubAuth;
+  const service = {
+    repository: {},
+    async close() {},
+  } as unknown as SessionService;
+  const app = createApp(service, new Map(), github);
+  try {
+    for (const host of ["localhost:3001", "localhost:5173", "127.0.0.1:5173"]) {
+      const redirected = await app.inject({
+        url: "/auth/github/login",
+        headers: { host },
+      });
+      assert.equal(redirected.statusCode, 302);
+      assert.equal(
+        redirected.headers.location,
+        "http://127.0.0.1:3001/auth/github/login",
+      );
+      assert.equal(redirected.headers["set-cookie"], undefined);
+    }
+    assert.equal(starts, 0);
+    const login = await app.inject({
+      url: "/auth/github/login",
+      headers: { host: "127.0.0.1:3001" },
+    });
+    assert.equal(login.statusCode, 302);
+    assert.match(String(login.headers["set-cookie"]), /zuse_oauth=test-binding/);
+    assert.equal(starts, 1);
+  } finally {
+    await app.close();
+  }
+});
+
 test("GitHub connection requires authentication and redirects only to the verified App installation page", async () => {
   let slug = "zuse-code";
   const github = {

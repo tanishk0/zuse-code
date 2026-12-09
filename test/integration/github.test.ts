@@ -92,7 +92,7 @@ test("GitHub login, permission intersection, session isolation and revoked queue
   const job = { ...jobSettings({ REDIS_URL: "redis://127.0.0.1:63799" }), prefix: `github_${randomUUID().replaceAll("-", "")}`, pollMs: 100 };
   const worker = new AgentWorker(repository, objects, { ...model, apiKey: "unused-model-key" }, job, () => {}, github);
   async function login(name: string) {
-    const start = await app.inject({ url: "/auth/github/login" }); assert.equal(start.statusCode, 302);
+    const start = await app.inject({ url: "/auth/github/login", headers: { host: new URL(settings.origin).host } }); assert.equal(start.statusCode, 302);
     const location = new URL(String(start.headers.location)), state = location.searchParams.get("state")!;
     challenges.set(name, location.searchParams.get("code_challenge")!);
     const stateCookie = String(start.headers["set-cookie"]).split(";")[0]!;
