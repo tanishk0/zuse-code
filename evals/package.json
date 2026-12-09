@@ -1,1 +1,1 @@
-{"name":"zuse-evals","private":true,"type":"module","engines":{"node":">=22.19"},"scripts":{"eval":"node --env-file-if-exists=../.env cli.mjs","demo":"node --experimental-strip-types runner.ts","test":"uv --cache-dir .cache/uv run --frozen python -m unittest discover -s tests -v"}}
+{"name":"zuse-evals","private":true,"type":"module","engines":{"node":">=22.19"},"scripts":{"eval":"node --env-file-if-exists=../.env cli.mjs","test":"uv --cache-dir .cache/uv run --frozen python -m unittest discover -s tests -v"}}
