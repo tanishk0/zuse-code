@@ -1,0 +1,15 @@
+[project]
+name = "zuse-evals"
+version = "0.1.0"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "datasets==2.16.1",
+    "fastcore==1.10.5",
+    "harbor==0.28.0",
+    "huggingface-hub==0.36.2",
+    "pyarrow==20.0.0",
+    "swebench==4.0.3",
+]
+
+[tool.uv]
+package = false

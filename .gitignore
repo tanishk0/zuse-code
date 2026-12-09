@@ -11,3 +11,8 @@ test-results/
 playwright-report/
 # GitHub App signing keys stay outside version control.
 *.pem
+# Harbor environments, benchmark downloads and immutable run archives.
+evals/.venv/
+evals/.cache/
+evals/runs/
+__pycache__/

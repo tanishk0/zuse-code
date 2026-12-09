@@ -1,0 +1,119 @@
+// Only structured tool requests cross this pipe. No local filesystem/shell implementation is enabled.
+import { createInterface } from "node:readline";
+import { mkdir, appendFile, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { lazyStream, type StreamFunction } from "@earendil-works/pi-ai";
+import { openAICompletionsApi } from "@earendil-works/pi-ai/compat";
+import { SessionManager, createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition,
+  createBashToolDefinition, createGrepToolDefinition, createFindToolDefinition, createLsToolDefinition,
+  type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { createMinimalAgent, AGENT_PROMPT_VERSION } from "../agent.js";
+import { loadConfig } from "../config.js";
+import { RequestLimiter } from "./rate-limit.js";
+import { modelRequest } from "../quotas/request.js";
+
+const send = (value: unknown) => process.stdout.write(JSON.stringify(value) + "\n");
+const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const iterator = lines[Symbol.asyncIterator]();
+const first = await iterator.next();
+if (first.done) throw new Error("Missing Harbor initialization.");
+const init = JSON.parse(first.value) as { instruction: string; cwd: string; logs: string; limiter: string; rpm: number };
+const config = loadConfig();
+const logs = resolve(init.logs);
+await mkdir(logs, { recursive: true });
+const scrub = (value: unknown) => JSON.parse(JSON.stringify(value, (_key, item: unknown) =>
+  typeof item === "string" ? item.split(config.apiKey).join("[REDACTED]") : item));
+const record = async (value: unknown) => appendFile(resolve(logs, "requests.jsonl"), JSON.stringify(scrub(value)) + "\n");
+const limiter = new RequestLimiter(init.limiter, init.rpm);
+const controller = new AbortController();
+process.on("SIGTERM", () => controller.abort());
+process.on("SIGINT", () => controller.abort());
+const pending = new Map<string, { resolve: (value: any) => void; reject: (error: Error) => void }>();
+void (async () => {
+  for await (const line of { [Symbol.asyncIterator]: () => iterator }) {
+    const response = JSON.parse(line);
+    if (response.type === "cancel") { controller.abort(); continue; }
+    const call = pending.get(response.id);
+    if (!call) continue;
+    pending.delete(response.id);
+    response.error ? call.reject(new Error(response.error)) : call.resolve(response.result);
+  }
+  controller.abort();
+  for (const call of pending.values()) call.reject(new Error("Harbor controller disconnected."));
+})();
+
+const factories = [createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition,
+  createBashToolDefinition, createGrepToolDefinition, createFindToolDefinition, createLsToolDefinition];
+const tools: ToolDefinition[] = factories.map((factory) => {
+  const definition = factory(init.cwd);
+  return { name: definition.name, label: definition.label, description: definition.description,
+    parameters: definition.parameters, promptSnippet: definition.promptSnippet, promptGuidelines: definition.promptGuidelines,
+    executionMode: "sequential", execute: (id, args, signal) => new Promise((accept, reject) => {
+      const abort = () => { pending.delete(id); send({ type: "cancel_tool", id }); reject(new Error("Tool cancelled.")); };
+      if (signal?.aborted) return reject(new Error("Tool cancelled."));
+      signal?.addEventListener("abort", abort, { once: true });
+      pending.set(id, { resolve: (value) => { signal?.removeEventListener("abort", abort); accept(value); },
+        reject: (error) => { signal?.removeEventListener("abort", abort); reject(error); } });
+      send({ type: "tool", id, name: definition.name, args });
+    }) };
+});
+let calls = 0, waitMs = 0;
+let usageComplete = true;
+let input = 0, output = 0, cache = 0;
+let failureClass: string | undefined;
+const stream: StreamFunction = (model, context, options) => lazyStream(model, async () => {
+  // Captures the effective prompt/tool context, including compaction calls, without provider credentials.
+  await record({ type: "model.context", context, sha256: createHash("sha256").update(JSON.stringify(context)).digest("hex") });
+  const transport = modelRequest(120_000, options?.signal);
+  const upstream = openAICompletionsApi().streamSimple(model, context, { ...options,
+    apiKey: config.apiKey, maxTokens: config.maxTokens, maxRetries: 0, timeoutMs: 150_000,
+    signal: transport.signal,
+    fetch: async (...args) => {
+      // Every HTTP attempt is admitted here; automatic SDK retries are disabled.
+      waitMs += await limiter.acquire(transport.signal);
+      calls++;
+      await record({ type: "request.started", call: calls, timestamp: new Date().toISOString() });
+      try {
+        const response = await transport.fetch(...args);
+        if (!response.ok) {
+          failureClass = [400, 401, 403, 404, 422].includes(response.status) ? "configuration" : "infrastructure";
+          if (response.status === 429) await limiter.defer(response.headers.get("retry-after"));
+        }
+        await record({ type: "request.response", call: calls, status: response.status });
+        return response;
+      } catch (error) { failureClass = "infrastructure"; throw error; }
+    },
+  });
+  return (async function* () {
+    try {
+      for await (const event of upstream) {
+        if (event.type === "done" || event.type === "error") {
+          if (event.type === "error" && transport.timeout) failureClass = "infrastructure";
+          const message = event.type === "done" ? event.message : event.error;
+          const known = message.usage.totalTokens > 0;
+          usageComplete &&= known;
+          if (known) { input += message.usage.input + message.usage.cacheRead + message.usage.cacheWrite;
+            output += message.usage.output; cache += message.usage.cacheRead; }
+          await record({ type: "model.result", message, usageKnown: known });
+        }
+        yield event;
+      }
+    } finally { transport.dispose(); }
+  })();
+}, undefined, options?.signal);
+
+const manager = SessionManager.inMemory(logs);
+const agent = await createMinimalAgent(config, logs, { tools, toolWorkspace: init.cwd,
+  environmentDescription: `File and shell tools execute in Harbor's Linux task environment at ${init.cwd}. Use sandbox paths, not controller paths. The task's network policy applies. ` },
+  { manager, onHistory: async () => { await writeFile(resolve(logs, "native.jsonl"),
+    [manager.getHeader(), ...manager.getEntries()].map((entry) => JSON.stringify(scrub(entry))).join("\n") + "\n"); },
+    onTurnEnd: async () => {} }, stream);
+try {
+  const status = await agent.prompt(init.instruction, (event) => send({ type: "event", event }), controller.signal);
+  const result = { status, failureClass, llmCalls: calls, rateLimitWaitMs: waitMs, usageComplete: usageComplete && calls > 0,
+    inputTokens: usageComplete && calls > 0 ? input : null, outputTokens: usageComplete && calls > 0 ? output : null,
+    cacheTokens: usageComplete && calls > 0 ? cache : null, promptVersion: AGENT_PROMPT_VERSION };
+  await writeFile(resolve(logs, "zuse.json"), JSON.stringify(result, null, 2));
+  send({ type: "finished", result });
+} finally { agent.dispose(); lines.close(); process.stdin.destroy(); }
