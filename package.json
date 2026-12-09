@@ -7,6 +7,8 @@
     "node": ">=22.19.0"
   },
   "scripts": {
+    "eval": "node --env-file-if-exists=.env evals/cli.mjs",
+    "test:eval": "tsx --test test/evals.test.ts",
     "dev": "tsx --env-file-if-exists=.env src/cli.ts",
     "api": "tsx --env-file-if-exists=.env src/api/server.ts",
     "worker": "tsx --env-file-if-exists=.env src/jobs/main.ts",

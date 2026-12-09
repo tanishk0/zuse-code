@@ -1,0 +1,92 @@
+import tempfile
+import unittest
+import json
+from pathlib import Path
+from zuse_harbor.report import normalize, aggregate, compare, generate
+from zuse_harbor.trajectory import convert
+
+
+class Reports(unittest.TestCase):
+    def result(self, **changes):
+        return {"task_name": "task", "task_checksum": "abc", "reward_valid": True,
+                "verifier_result": {"rewards": {"reward": 1}}, **changes}
+
+    def test_timeout_and_infrastructure_have_different_denominators(self):
+        path = Path("/unused/result.json")
+        passed = normalize(self.result(), path, "swe")
+        timeout = normalize(self.result(verifier_result={"rewards": {"reward": 0}},
+                            exception_info={"exception_type": "AgentTimeoutError"}), path, "swe")
+        infra = normalize(self.result(reward_valid=False,
+                          exception_info={"exception_type": "ZuseInfrastructureError"}), path, "swe")
+        summary = aggregate([passed, timeout, infra], 4)
+        self.assertEqual(summary["resolution_rate"], .25)
+        self.assertEqual(summary["resolution_rate_excluding_invalid_infrastructure"], 1 / 3)
+        self.assertEqual(summary["timeout_rate"], 1 / 3)
+        self.assertIsNone(summary["average_tokens_per_task"]["value"])
+        self.assertEqual(summary["coverage"], .75)
+
+    def test_invalid_reward_cannot_pass_and_partial_reward_is_not_success(self):
+        self.assertFalse(normalize(self.result(reward_valid=False), Path("x"), "tb")["success"])
+        self.assertFalse(normalize(self.result(verifier_result={"rewards": {"reward": .5}}), Path("x"), "tb")["success"])
+
+    def test_incompatible_comparison_is_labeled_and_does_not_claim_score_delta(self):
+        task = normalize(self.result(), Path("x"), "tb")
+        run = {"run_id": "a", "comparison_signature": "one", "tasks": [task], "benchmarks": {"tb": aggregate([task], 1)}}
+        other = {**run, "comparison_signature": "two"}
+        comparison = compare(run, other)
+        self.assertFalse(comparison["compatible"])
+        self.assertIsNone(comparison["benchmarks"]["tb"]["resolution_delta_percentage_points"])
+
+    def test_interrupted_empty_history_still_produces_valid_atif(self):
+        with tempfile.TemporaryDirectory() as directory:
+            convert(Path(directory), "fixture", "test")
+            self.assertTrue((Path(directory) / "trajectory.json").exists())
+
+    def test_unicode_trajectory_survives_harbors_windows_default_decoder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            logs = Path(directory)
+            text = "Verified \U0001f6e0 \u4e2d\u6587"
+            (logs / "native.jsonl").write_text(json.dumps({"message": {"role": "user", "content": text}}), encoding="utf-8")
+            convert(logs, "fixture", "test")
+            decoded = json.loads((logs / "trajectory.json").read_bytes().decode("cp1252"))
+            self.assertEqual(decoded["steps"][0]["message"], text)
+
+    def test_verifier_failure_reason_reuses_harbors_ctrf_artifact(self):
+        with tempfile.TemporaryDirectory() as directory:
+            trial = Path(directory)
+            (trial / "verifier").mkdir()
+            (trial / "verifier/ctrf.json").write_text(json.dumps({"results": {"tests": [
+                {"name": "check_script", "status": "failed", "message": "Assertion failed", "trace": "Missing dependency"}]}}))
+            row = normalize(self.result(verifier_result={"rewards": {"reward": 0}}), trial / "result.json", "tb")
+            self.assertIn("Missing dependency", row["failure_reason"])
+            self.assertEqual(row["failure_class"], "agent")
+
+    def test_saved_runs_automatically_compare_baseline_and_previous(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def make_run(name, timestamp, outcomes):
+                run = root / name
+                run.mkdir()
+                manifest = {"run_id": name, "timestamp": timestamp, "agent": "zuse", "model": {"model": "fixture"},
+                    "rpm": 30, "comparison_signature": "same-tasks-and-limits", "benchmarks": [{"name": "tb", "tasks": [{}, {}]}]}
+                (run / "manifest.json").write_text(json.dumps(manifest))
+                for task, passed in outcomes.items():
+                    path = run / "harbor" / "tb" / task
+                    path.mkdir(parents=True)
+                    result = self.result(task_name=task, task_checksum=task, verifier_result={"rewards": {"reward": int(passed)}})
+                    (path / "result.json").write_text(json.dumps(result))
+                return run
+            baseline = make_run("baseline", "2026-12-09T00:00:00Z", {"a": True, "b": False})
+            generate(baseline)
+            experiment = make_run("experiment", "2026-12-09T01:00:00Z", {"a": False, "b": True})
+            report = generate(experiment)
+            self.assertEqual(report["comparisons"]["baseline"]["run_id"], "baseline")
+            self.assertEqual(report["comparisons"]["previous"]["benchmarks"]["tb"]["regressed"], ["a"])
+            self.assertEqual(report["comparisons"]["baseline"]["benchmarks"]["tb"]["newly_solved"], ["b"])
+            self.assertEqual(report["comparisons"]["baseline"]["benchmarks"]["tb"]["resolution_delta_percentage_points"], 0)
+            self.assertTrue((experiment / "comparison.md").exists())
+            self.assertTrue((experiment / "checksums.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
