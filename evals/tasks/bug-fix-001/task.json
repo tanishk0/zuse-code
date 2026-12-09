@@ -1,0 +1,5 @@
+{
+    "id":"bug-fix-001",
+    "instruction":"Fix divide(a, b) so that it returns the quotient rather than the product. Preserve add(a, b).",
+    "agentTimeoutMs":120000
+}
