@@ -5,9 +5,23 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
+VERSION_FIELDS = ("label", "harness_commit", "zuse_commit", "source_hash", "dirty", "prompt_version")
+
 
 def read_json(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def read_summary(path):
+    summary = read_json(path)
+    # Older reports kept version metadata only in the manifest. No source archive is needed.
+    manifest_path = Path(path).parent / "manifest.json"
+    if manifest_path.exists():
+        manifest = read_json(manifest_path)
+        for key in VERSION_FIELDS:
+            if summary.get(key) is None:
+                summary[key] = manifest.get(key)
+    return summary
 
 
 def duration(timing):
@@ -102,7 +116,11 @@ def compatible(current, other):
 
 
 def compare(current, other):
-    comparison = {"run_id": other["run_id"], "compatible": compatible(current, other), "benchmarks": {}}
+    left_hash, right_hash = current.get("source_hash"), other.get("source_hash")
+    comparison = {"run_id": other["run_id"], "timestamp": other.get("timestamp"), "label": other.get("label"),
+        "harness_commit": other.get("harness_commit"), "source_hash": right_hash,
+        "source_changed": left_hash != right_hash if left_hash and right_hash else None,
+        "compatible": compatible(current, other), "benchmarks": {}}
     for name, summary in current["benchmarks"].items():
         previous = other["benchmarks"].get(name)
         left = {row["task_id"]: row for row in current["tasks"] if row["benchmark"] == name}
@@ -111,16 +129,18 @@ def compare(current, other):
         shared = [key for key in shared if left[key]["task_checksum"] == right[key]["task_checksum"]]
         if not previous:
             continue
-        delta = {}
+        delta, metric_values = {}, {}
         for metric in ("average_execution_time_seconds", "average_tokens_per_task", "average_llm_calls_per_task"):
             a, b = summary[metric]["value"], previous[metric]["value"]
             delta[metric] = a - b if a is not None and b is not None else None
+            metric_values[metric] = {"previous": b, "current": a, "delta": delta[metric]}
         comparison["benchmarks"][name] = {"overlapping_tasks": len(shared),
             "resolution_delta_percentage_points": 100 * (summary["resolution_rate"] - previous["resolution_rate"])
                 if comparison["compatible"] and summary["complete"] and previous["complete"] else None,
             "newly_solved": [key for key in shared if left[key]["success"] and not right[key]["success"]],
             "regressed": [key for key in shared if not left[key]["success"] and right[key]["success"]],
             "metric_deltas": delta if comparison["compatible"] else {},
+            "metric_values": metric_values if comparison["compatible"] else {},
             "note": "Matched task checksums; incomplete runs are provisional."}
     return comparison
 
@@ -139,6 +159,7 @@ def generate(run_dir: Path):
         groups[name] = aggregate(rows, len(benchmark["tasks"]))
     summary = {"schema_version": 1, "run_id": manifest["run_id"], "timestamp": manifest["timestamp"],
         "agent": manifest["agent"], "model": manifest["model"],
+        **{key: manifest.get(key) for key in VERSION_FIELDS},
         "comparison_signature": manifest["comparison_signature"], "benchmarks": groups, "tasks": tasks,
         "comparisons": {}, "complete": bool(groups) and all(group["complete"] for group in groups.values()),
         "score_valid": bool(groups) and all(group["complete"] and group["valid_reward_tasks"] == group["expected_tasks"] for group in groups.values())}
@@ -146,13 +167,14 @@ def generate(run_dir: Path):
     for path in run_dir.parent.glob("*/summary.json"):
         if path.parent == run_dir:
             continue
-        other = read_json(path)
-        if other.get("complete") and other.get("agent") == summary["agent"] and compatible(summary, other):
+        other = read_summary(path)
+        if (other.get("complete") and other.get("agent") == summary["agent"] and compatible(summary, other)
+                and datetime.fromisoformat(other["timestamp"]) < datetime.fromisoformat(summary["timestamp"])):
             candidates.append(other)
-    candidates.sort(key=lambda item: item["timestamp"])
+    candidates.sort(key=lambda item: datetime.fromisoformat(item["timestamp"]))
     baseline_id = manifest.get("baseline_id")
     if baseline_id:
-        baseline = read_json(run_dir.parent / baseline_id / "summary.json")
+        baseline = read_summary(run_dir.parent / baseline_id / "summary.json")
         summary["comparisons"]["baseline"] = compare(summary, baseline)
     else:
         baselines = [item for item in candidates if item.get("score_valid", all(row["reward_valid"] for row in item.get("tasks", [])))]
@@ -161,7 +183,9 @@ def generate(run_dir: Path):
     if candidates:
         summary["comparisons"]["previous"] = compare(summary, candidates[-1])
     (run_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    report = [f"# Evaluation {manifest['run_id']}", "", f"Model: `{manifest['model']['model']}`. Concurrency: 1. RPM: {manifest['rpm']}.", "",
+    report = [f"# Evaluation {manifest['run_id']}", "", f"Label: {manifest.get('label') or 'unlabeled'}. Timestamp: {manifest['timestamp']}.",
+              f"Model: `{manifest['model']['model']}`. Concurrency: 1. RPM: {manifest['rpm']}.",
+              f"Commit: `{manifest.get('harness_commit') or 'unknown'}`. Uncommitted changes: {manifest.get('dirty', 'unknown')}.", "",
               "| Benchmark | Solved / planned | Resolution | Coverage | Infra-invalid |", "|---|---:|---:|---:|---:|"]
     percent = lambda value: f"{100 * value:.1f}%" if value is not None else "unknown"
     for name, group in groups.items():
@@ -170,11 +194,19 @@ def generate(run_dir: Path):
                "Missing usage is null, never zero. JSON includes telemetry coverage and separate failure classes."]
     for label, comparison in summary["comparisons"].items():
         report += ["", f"## Compared with {label}: {comparison['run_id']}", "",
-                   f"Compatible configuration/task set: {comparison['compatible']}."]
+                   f"Timestamp: {comparison['timestamp'] or 'unknown'}. Commit: `{comparison['harness_commit'] or 'unknown'}`.",
+                   f"Source version changed: {comparison['source_changed']}. Compatible configuration/task set: {comparison['compatible']}."]
         for name, values in comparison["benchmarks"].items():
             report += ["", f"### {name}", "", f"Resolution change (percentage points): {values['resolution_delta_percentage_points']}.",
                        f"Matching tasks: {values['overlapping_tasks']}.", f"Newly solved: {', '.join(values['newly_solved']) or 'none'}.",
-                       f"Regressed: {', '.join(values['regressed']) or 'none'}.", f"Efficiency deltas: `{json.dumps(values['metric_deltas'])}`."]
+                       f"Regressed: {', '.join(values['regressed']) or 'none'}."]
+            if values["metric_values"]:
+                report += ["", "| Metric | Previous | Current | Change |", "|---|---:|---:|---:|"]
+                names = {"average_execution_time_seconds": "Execution time (s)", "average_tokens_per_task": "Tokens per task",
+                         "average_llm_calls_per_task": "LLM calls per task"}
+                number = lambda value: f"{value:.2f}" if value is not None else "unknown"
+                for metric, measurements in values["metric_values"].items():
+                    report.append(f"| {names[metric]} | {number(measurements['previous'])} | {number(measurements['current'])} | {number(measurements['delta'])} |")
     if not summary["comparisons"]:
         report += ["", "No previous compatible completed experiment; this run can establish the baseline."]
     report += ["", "## Failures", ""]

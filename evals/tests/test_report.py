@@ -68,24 +68,42 @@ class Reports(unittest.TestCase):
                 run = root / name
                 run.mkdir()
                 manifest = {"run_id": name, "timestamp": timestamp, "agent": "zuse", "model": {"model": "fixture"},
+                    "label": name, "harness_commit": "a" * 40 if name == "baseline" else "b" * 40,
+                    "source_hash": "original-source" if name == "baseline" else "changed-source", "dirty": False,
                     "rpm": 30, "comparison_signature": "same-tasks-and-limits", "benchmarks": [{"name": "tb", "tasks": [{}, {}]}]}
                 (run / "manifest.json").write_text(json.dumps(manifest))
                 for task, passed in outcomes.items():
                     path = run / "harbor" / "tb" / task
                     path.mkdir(parents=True)
-                    result = self.result(task_name=task, task_checksum=task, verifier_result={"rewards": {"reward": int(passed)}})
+                    result = self.result(task_name=task, task_checksum=task, verifier_result={"rewards": {"reward": int(passed)}},
+                        agent_result={"n_input_tokens": 100 if name == "baseline" else 80, "n_output_tokens": 20 if name == "baseline" else 10,
+                                      "metadata": {"llm_calls": 2 if name == "baseline" else 1}})
                     (path / "result.json").write_text(json.dumps(result))
                 return run
-            baseline = make_run("baseline", "2026-12-09T00:00:00Z", {"a": True, "b": False})
+            baseline = make_run("baseline", "2026-12-10T00:00:00Z", {"a": True, "b": False})
             generate(baseline)
-            experiment = make_run("experiment", "2026-12-09T01:00:00Z", {"a": False, "b": True})
+            # Older saved summaries have results but keep commit/hash metadata only in manifest.json.
+            legacy = json.loads((baseline / "summary.json").read_text(encoding="utf-8"))
+            for key in ("label", "harness_commit", "source_hash"):
+                legacy.pop(key)
+            (baseline / "summary.json").write_text(json.dumps(legacy), encoding="utf-8")
+            experiment = make_run("experiment", "2026-12-20T00:00:00Z", {"a": False, "b": True})
             report = generate(experiment)
             self.assertEqual(report["comparisons"]["baseline"]["run_id"], "baseline")
             self.assertEqual(report["comparisons"]["previous"]["benchmarks"]["tb"]["regressed"], ["a"])
             self.assertEqual(report["comparisons"]["baseline"]["benchmarks"]["tb"]["newly_solved"], ["b"])
             self.assertEqual(report["comparisons"]["baseline"]["benchmarks"]["tb"]["resolution_delta_percentage_points"], 0)
-            self.assertTrue((experiment / "comparison.md").exists())
+            self.assertTrue(report["comparisons"]["baseline"]["compatible"])
+            self.assertTrue(report["comparisons"]["baseline"]["source_changed"])
+            self.assertEqual(report["comparisons"]["baseline"]["harness_commit"], "a" * 40)
+            self.assertEqual(report["source_hash"], "changed-source")
+            self.assertEqual(report["comparisons"]["baseline"]["benchmarks"]["tb"]["metric_deltas"]["average_tokens_per_task"], -30)
+            self.assertIn("| Tokens per task | 120.00 | 90.00 | -30.00 |", (experiment / "comparison.md").read_text(encoding="utf-8"))
+            self.assertFalse((baseline / "source").exists())
+            self.assertFalse((experiment / "source").exists())
             self.assertTrue((experiment / "checksums.json").exists())
+            # Reading an old run again after ten days must not label a future run as its previous experiment.
+            self.assertEqual(generate(baseline)["comparisons"], {})
 
 
 if __name__ == "__main__":
