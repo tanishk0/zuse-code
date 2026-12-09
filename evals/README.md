@@ -21,6 +21,8 @@ The tool runtime downloads Node **22.19.0**, ripgrep **15.1.0** and fd **10.3.0*
 
 ## Validate before benchmarks
 
+`smoke/fix-sum/` is a tiny Harbor task for checking the evaluation pipeline itself. It verifies tool routing, grading, token/call counting, cancellation and resume with a predictable answer. It is selected only by the `smoke` and `timeout-smoke` suites; its results are never included in SWE-bench Lite or Terminal-Bench scores. The scripted test uses a local fake model endpoint, so it does not spend NVIDIA requests.
+
 ```powershell
 npm run test:eval
 npm --prefix evals test
@@ -75,7 +77,6 @@ Each run stays under ignored `evals/runs/<run-id>/`:
 
 ```text
 manifest.json            # model/config, commits, source hash, limits and benchmark identities
-source/ + source.diff    # exact source snapshot, including uncommitted work; no .env
 runtime.tar.gz           # complete pinned executable tool runtime, for Zuse runs
 tasks/                   # full frozen task packages; controller-only hidden assets
 *.config.json            # saved Harbor job configuration
@@ -88,7 +89,9 @@ comparison.md
 checksums.json
 ```
 
-Completed trial results are reused by Harbor, including legitimate failures and timeouts. Interrupted tasks restart; mid-command agent continuation is not promised. Resume rejects changed source, Harbor version, model configuration, frozen tasks or job configuration. Keep the original source available, or restore it from the run snapshot. Each Zuse run includes its runtime archive. Cache contents and run outputs are not committed or automatically deleted.
+New runs store source version metadata (commit, content hash and uncommitted-change flag), without copying the Zuse project or saving a source diff. Saved metrics, task identities and settings are sufficient to compare today's run with a run after future agent changes. Commits identify saved code versions; without a source snapshot or diff, uncommitted code cannot be recovered from the run archive. Historical run archives are retained as recorded.
+
+Completed trial results are reused by Harbor, including legitimate failures and timeouts. Interrupted tasks restart; mid-command agent continuation is not promised. Resume of the same interrupted experiment requires unchanged source, Harbor version, model configuration, frozen tasks and job configuration. After changing the agent, start a new experiment and compare it with the earlier run; comparison does not require the old source files. Each Zuse run includes its runtime archive. Cache contents and run outputs are not committed or automatically deleted.
 
 Reports compare with the explicit baseline and latest compatible completed experiment for the same agent. Without an explicit baseline, the earliest compatible completed experiment with valid verifier rewards for every task is used. Oracle/nop controls do not automatically become Zuse baselines. Infrastructure-invalid runs remain available as previous experiments but do not automatically become baselines. Compatibility requires matching task content, reward rules and execution budgets, including RPM. Models/prompts/agent code may differ intentionally. Reports show score deltas only for complete compatible runs, plus newly solved/regressed task IDs and efficiency changes. Incompatible explicit baselines are labeled and only matching task checksums are compared.
 
@@ -110,5 +113,3 @@ Agent, infrastructure, configuration, benchmark and unknown failures remain dist
 Harbor uploads `tests/` only after the Zuse rollout. Zuse never receives the task package, reference solution or controller artifacts. Setup rejects reserved `/tests`, `/solution` and `/solutions` paths already present in the image and rejects task build contexts containing reserved hidden-asset directories. Before grading, the controller stops the Node agent and reaps processes created during rollout, including descendants that detached from their original process group. Cleanup failure prevents grading.
 
 This is **temporal isolation** for canonical shared-environment benchmark verifiers. It is not a claim of tamper-proof grading against a malicious root agent. Image contents and benchmark-specific leakage still need review; public benchmark reference solutions cannot be made secret on the public internet. Existing task network policies are retained for Terminal-Bench. The recorded cleanup policy removes rollout-created background services too; tasks requiring a newly started service during grading need task-specific treatment and parity checks before interpreting their scores. Separate verifier environments require task-specific artifact transfer and parity validation; they are not enabled globally because a fresh verifier does not inherit arbitrary Terminal-Bench filesystem/runtime changes.
-
-The old fixture teaching harness remains available through `npm --prefix evals run demo -- --local-demo --mode=demo-good` for historical demos. `npm run eval` now uses Harbor.
