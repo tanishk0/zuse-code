@@ -37,8 +37,13 @@ export function createApp(service: SessionService, identities: ReadonlyMap<strin
     if (!user) return reply.code(401).send({ error: "Authentication required." });
     owners.set(request, user);
   });
-  app.get("/auth/github/login", async (_request, reply) => {
+  app.get("/auth/github/login", async (request, reply) => {
     if (!github) throw new HttpError(503, "GitHub login is not configured.");
+    // Bind the login cookie to the callback host, even when opened through a local alias.
+    if (request.headers.host !== new URL(github.client.settings.origin).host)
+      return reply.redirect(`${github.client.settings.origin}/auth/github/login`);
+    if (await github.identity(request.headers.cookie))
+      return reply.redirect(`${github.client.settings.origin}/`);
     const login = await github.begin(); return reply.header("set-cookie", login.cookie).redirect(login.url);
   });
   app.get<{ Querystring: { code?: string; state?: string; error?: string; iss?: string } }>("/auth/github/callback", { schema: { querystring: {

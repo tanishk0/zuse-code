@@ -1,4 +1,4 @@
-// Handles owner-scoped API operations and durably submits runs without executing agent work in the API process.
+// Handles owner-scoped API operations and durably submits runs without executing agent work in the API process. - the business logic layer between your API endpoints, database, Docker sandboxes, GitHub integration and background workers
 import type { AgentConfig } from "../config.js";
 import { submitRun } from "../jobs/runs.js";
 import { transaction } from "../db/database.js";
