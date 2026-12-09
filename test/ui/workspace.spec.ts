@@ -542,13 +542,13 @@ test("loading labels keep source and task controls in place", async ({
     .fill("tanis/zuse-code");
   const load = page.locator(".load-branches");
   // Layout width excludes the intentional transform used for press feedback.
-  const before = await load.evaluate((element) => element.offsetWidth);
+  const before = await load.evaluate((element) => (element as HTMLElement).offsetWidth);
   const sourceBefore = (await page
     .locator(".repository-row .source-control")
     .boundingBox())!;
   await load.click();
   await expect(load).toHaveAttribute("aria-busy", "true");
-  expect(await load.evaluate((element) => element.offsetWidth)).toBe(before);
+  expect(await load.evaluate((element) => (element as HTMLElement).offsetWidth)).toBe(before);
   expect(
     (await page.locator(".repository-row .source-control").boundingBox())!
       .width,
@@ -559,10 +559,10 @@ test("loading labels keep source and task controls in place", async ({
   ).toHaveValue("main");
   const start = page.locator(".start-task");
   await expect(start).toBeEnabled();
-  const startBefore = await start.evaluate((element) => element.offsetWidth);
+  const startBefore = await start.evaluate((element) => (element as HTMLElement).offsetWidth);
   await start.click();
   await expect(start).toHaveAttribute("aria-busy", "true");
-  expect(await start.evaluate((element) => element.offsetWidth)).toBe(
+  expect(await start.evaluate((element) => (element as HTMLElement).offsetWidth)).toBe(
     startBefore,
   );
   sessionReady();

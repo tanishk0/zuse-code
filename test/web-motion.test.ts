@@ -4,7 +4,7 @@ import {
   advanceSpring,
   projectMomentum,
   rubberband,
-} from "../web/src/lib/motion.ts";
+} from "../web/src/lib/motion.js";
 
 test("drawer springs settle without overshoot and behave consistently across refresh rates", () => {
   const initial = { position: 0, velocity: 0 };
