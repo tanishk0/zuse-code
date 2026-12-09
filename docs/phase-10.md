@@ -31,6 +31,10 @@ existing HTTP-only session cookie instead; repository and publishing permissions
 are enforced by the backend. Expired authentication returns to sign-in.
 In GitHub mode the client discards any old development bearer token before
 checking the session cookie. Existing sessions open the workspace directly.
+The login endpoint redirects to `ZUSE_PUBLIC_ORIGIN` before starting OAuth so
+the state cookie and callback use the same host. If a callback reports invalid
+login state, restart at `/auth/github/login` in the same browser; the state cookie
+expires after ten minutes, and completed callback URLs cannot be reused.
 Authentication is checked again on focus/history restoration, and a visible
 sign-in page checks every three seconds for a session established in another tab.
 Transient network failures do not discard an already authenticated workspace.
