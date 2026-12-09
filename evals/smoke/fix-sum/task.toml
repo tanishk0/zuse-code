@@ -1,0 +1,13 @@
+schema_version = "1.4"
+
+[agent]
+timeout_sec = 180
+network_mode = "no-network"
+
+[verifier]
+timeout_sec = 60
+
+[environment]
+cpus = 1
+memory_mb = 512
+storage_mb = 1024

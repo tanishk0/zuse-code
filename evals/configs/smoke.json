@@ -1,0 +1,5 @@
+{
+  "benchmarks": [
+    {"name": "pipeline-smoke", "dataset": {"path": "evals/smoke"}}
+  ]
+}

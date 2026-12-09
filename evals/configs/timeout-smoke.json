@@ -1,0 +1,4 @@
+{
+  "agent_timeout_seconds": 10,
+  "benchmarks": [{"name": "pipeline-timeout", "dataset": {"path": "evals/smoke"}}]
+}
