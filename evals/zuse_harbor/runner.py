@@ -32,19 +32,6 @@ def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT).decode("utf-8")
 
 
-def source_snapshot(destination):
-    files = git("ls-files", "--cached", "--others", "--exclude-standard").splitlines()
-    hashes = {}
-    for relative in files:
-        source = ROOT / relative
-        if source.is_file() and not relative.startswith("evals/runs/"):
-            hashes[relative] = sha256(source)
-            target = destination / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, target)
-    return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
-
-
 def current_source_hash():
     hashes = {relative: sha256(ROOT / relative) for relative in git("ls-files", "--cached", "--others", "--exclude-standard").splitlines()
               if (ROOT / relative).is_file() and not relative.startswith("evals/runs/")}
@@ -114,8 +101,9 @@ async def new_run(args):
                              "process_policy": "reap rollout processes before verifier; original image services retained"},
         "suite": suite, "benchmarks": [], "runtime": str(runtime) if runtime else None,
         "runtime_sha256": sha256(runtime) if runtime else None}
-    manifest["source_hash"] = source_snapshot(run_dir / "source")
-    (run_dir / "source.diff").write_text(git("diff", "HEAD", "--binary"), encoding="utf-8")
+    # Comparisons need results and version identifiers, not a copy of the project.
+    manifest["source_hash"] = current_source_hash()
+    manifest["source_retention"] = "metadata-only"
     (run_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(f"Preparing experiment: {run_id}", flush=True)
     for benchmark in suite["benchmarks"]:
