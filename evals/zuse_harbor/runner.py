@@ -16,7 +16,7 @@ from uuid import uuid4
 from dotenv import load_dotenv
 from filelock import FileLock
 
-from .report import generate, read_json
+from .report import generate, read_json, display_time, display_number, task_name
 from .runtime import ROOT, CACHE, prepare_runtime, sha256
 
 RUNS = ROOT / "evals/runs"
@@ -43,16 +43,36 @@ def model_settings():
     return json.loads(subprocess.check_output([shutil.which("node"), "--import", "tsx", "--input-type=module", "-e", code], cwd=ROOT))
 
 
+def require_docker():
+    try:
+        engine = subprocess.check_output(["docker", "info", "--format", "{{.OSType}}"], stderr=subprocess.STDOUT).decode().strip()
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError("Docker is unavailable. Start Docker Desktop's Linux engine and retry.") from error
+    if engine != "linux":
+        raise ValueError("Evaluations require Docker's Linux container engine.")
+
+
 def print_summary(summary, run_dir):
     print(f"\nRun {summary['run_id']} ({'complete' if summary['complete'] else 'partial'})")
+    if not summary.get("comparison_eligible", True):
+        print("Integration test with a fake model; excluded from performance comparisons.")
+    if len(summary["benchmarks"]) > 1:
+        group = summary["overall"]
+        score = f"{group['solved_tasks']}/{group['expected_tasks']} passed ({group['resolution_rate']:.1%})" if group["resolution_rate"] is not None else "no valid score"
+        print(f"Overall: {score}")
     for name, group in summary["benchmarks"].items():
         rate = group["resolution_rate"]
-        print(f"{name}: {group['solved_tasks']}/{group['expected_tasks']} solved "
-              f"({rate:.1%}); {group['completed_tasks']} completed; failures {group['failures_by_class']}")
-        print(f"  avg reward={group['average_reward']['value']}; seconds={group['average_execution_time_seconds']['value']}; "
-              f"tokens={group['average_tokens_per_task']['value']}; LLM calls={group['average_llm_calls_per_task']['value']}; "
-              f"tool failure rate={group['tool_failure_rate']}; timeout rate={group['timeout_rate']}")
-    print(f"Results: {run_dir / 'summary.json'}\nComparison: {run_dir / 'comparison.md'}")
+        score = f"{group['solved_tasks']}/{group['expected_tasks']} passed ({rate:.1%})" if rate is not None else "no valid score"
+        print(f"{name}: {score}; {group['completed_tasks']}/{group['expected_tasks']} results recorded")
+        print(f"  Per task: {display_time(group['average_execution_time_seconds']['value'])}; "
+              f"{display_number(group['average_tokens_per_task']['value'])} tokens; "
+              f"{display_number(group['average_llm_calls_per_task']['value'])} model calls")
+    for row in summary["tasks"]:
+        if not row["success"]:
+            print(f"  {task_name(row)}: {row['status']} - {row['failure_summary']}")
+            for note in row["execution_notes"]:
+                print(f"    {note}")
+    print(f"Readable report: {run_dir / 'comparison.md'}\nFull metrics (JSON): {run_dir / 'summary.json'}")
 
 
 def validate_run_id(run_id):
@@ -68,10 +88,11 @@ async def new_run(args):
 
     suite_path = SUITES / f"{args.suite}.json"
     suite = read_json(suite_path)
-    if args.benchmark:
-        suite["benchmarks"] = [benchmark for benchmark in suite["benchmarks"] if benchmark["name"] in args.benchmark]
-        if {item["name"] for item in suite["benchmarks"]} != set(args.benchmark):
-            raise ValueError("A requested benchmark is not present in this suite.")
+    curated = any(item.get("adapter") == "curated-v1" for item in suite["benchmarks"])
+    curated_rows = {}
+    if curated:
+        from .curated import CATALOG, load_catalog
+        curated_rows = {row["id"]: row for row in load_catalog()["tasks"]}
     if args.baseline and not (validate_run_id(args.baseline) / "summary.json").exists():
         raise ValueError("Baseline does not have a summary.json.")
     if not 1 <= args.rpm < 40:
@@ -84,19 +105,20 @@ async def new_run(args):
     run_dir = validate_run_id(run_id)
     run_dir.mkdir(parents=True)
     if runtime:
-        shutil.copyfile(runtime, run_dir / "runtime.tar.gz")
+        # Share the content-addressed executable archive; retain only its small metadata per run.
         shutil.copyfile(runtime.with_suffix(".json"), run_dir / "runtime.json")
-        runtime = run_dir / "runtime.tar.gz"
     manifest = {"schema_version": 1, "status": "preparing", "run_id": run_id, "timestamp": datetime.now(timezone.utc).isoformat(),
         "label": args.label, "baseline_id": args.baseline, "model": model, "agent": args.agent,
-        "prompt_version": "zuse-core-v1", "agent_configuration": {"thinking_level": "off", "reasoning": False,
-            "session_retries": False, "sdk_retries": 0, "sampling": "provider defaults", "pi_version": "1.8.0"},
+        "comparison_eligible": os.environ.get("ZUSE_EVAL_INTEGRATION_TEST") != "1",
+        "prompt_version": "zuse-core-v2", "agent_configuration": {"thinking_level": "off", "reasoning": False,
+            "session_retries": False, "sdk_retries": 2, "sampling": "provider defaults", "pi_version": "1.8.0"},
         "rpm": args.rpm, "provider_rpm_cap": 40,
         "harness_commit": git("rev-parse", "HEAD").strip(), "zuse_commit": git("rev-parse", "HEAD").strip(),
         "dirty": bool(git("status", "--porcelain")), "harbor_version": importlib.metadata.version("harbor"),
         "controller": {"python": sys.version, "platform": sys.platform, "python_utf8_mode": sys.flags.utf8_mode},
         "execution_limits": {"concurrency": 1, "samples": 1, "retries": 0,
                              "task_limits": "benchmark defaults", "agent_timeout_seconds": suite.get("agent_timeout_seconds"),
+                             "swe_python_environment": "testbed" if any(b.get("adapter") == "swebench-lite" for b in suite["benchmarks"]) else None,
                              "tool_output_bytes": 2 * 1024 * 1024, "non_git_workspace_archive_bytes": 128 * 1024 * 1024,
                              "process_policy": "reap rollout processes before verifier; original image services retained"},
         "suite": suite, "benchmarks": [], "runtime": str(runtime) if runtime else None,
@@ -104,6 +126,8 @@ async def new_run(args):
     # Comparisons need results and version identifiers, not a copy of the project.
     manifest["source_hash"] = current_source_hash()
     manifest["source_retention"] = "metadata-only"
+    if curated:
+        manifest["curated_suite"] = {"name": "Zuse Eval v1", "catalog_sha256": sha256(CATALOG)}
     (run_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(f"Preparing experiment: {run_id}", flush=True)
     for benchmark in suite["benchmarks"]:
@@ -115,6 +139,9 @@ async def new_run(args):
             from .swebench_lite import prepare_lite
             dataset["path"] = prepare_lite(benchmark.get("task_ids"), args.limit)
             dataset["task_names"] = benchmark.get("task_ids")
+        elif benchmark.get("adapter") == "curated-v1":
+            from .curated import prepare_curated
+            dataset["path"], dataset["task_names"] = await prepare_curated(name, suite.get("smoke", False), args.limit)
         if "path" in dataset:
             dataset["path"] = ROOT / dataset["path"]
         if args.limit:
@@ -134,6 +161,13 @@ async def new_run(args):
             identities.append({"name": task_name, "origin": task_config.model_dump(mode="json"),
                 "source_digest": digest_tree(target), "resolved_git_commit": fetched.resolved_git_commit_id,
                 "package_content_hash": fetched.content_hash})
+            row = curated_rows.get(f"{name}/{task_name}")
+            if row:
+                identities[-1].update({key: row[key] for key in ("title", "category", "split")})
+            provenance = target / "zuse-provenance.json"
+            if provenance.exists():
+                saved = read_json(provenance)
+                identities[-1]["upstream"] = {key: saved[key] for key in ("dataset", "dataset_ref", "upstream_name", "upstream_content_hash")}
         if not frozen_tasks:
             raise ValueError(f"No tasks selected for {name}.")
         entry = {"name": name, "tasks": identities, "resolved_dataset": selection.model_dump(mode="json"),
@@ -151,7 +185,9 @@ async def new_run(args):
                 "import_path": "zuse_harbor.agent:ZuseAgent", "model_name": model["model"], "skip_model_parsing": True,
                 "kwargs": {"runtime": str(runtime), "runtime_sha256": manifest["runtime_sha256"],
                     "limiter": str(CACHE / ("provider-" + hashlib.sha256((model["baseUrl"] + os.environ["ZUSE_API_KEY"]).encode()).hexdigest()[:24] + ".json")),
-                    "rpm": args.rpm, "version": manifest["source_hash"], "require_shallow_git": benchmark.get("adapter") == "swebench-lite"}}]}
+                    "rpm": args.rpm, "version": manifest["source_hash"], "require_shallow_git": benchmark.get("adapter") == "swebench-lite",
+                    "capture_workspace_diff": benchmark.get("adapter") == "curated-v1",
+                    "python_environment": "testbed" if benchmark.get("adapter") == "swebench-lite" else None}}]}
         if suite.get("agent_timeout_seconds"):
             config["agents"][0]["override_timeout_sec"] = suite["agent_timeout_seconds"]
         (run_dir / f"{name}.config.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
@@ -216,10 +252,10 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("prepare-runtime")
     commands.add_parser("check")
+    commands.add_parser("validate-curated", help="Qualify the curated task set with Harbor reference/no-op controls; no model calls.")
     run = commands.add_parser("run")
-    run.add_argument("--suite", default="smoke", choices=[p.stem for p in SUITES.glob("*.json")])
+    run.add_argument("--suite", default="zuse-v1-smoke", choices=[p.stem for p in SUITES.glob("*.json")])
     run.add_argument("--label", default="")
-    run.add_argument("--benchmark", action="append", help="Select one benchmark from the suite; repeat to select several.")
     run.add_argument("--rpm", type=int, default=30)
     run.add_argument("--baseline")
     run.add_argument("--limit", type=int)
@@ -241,9 +277,15 @@ def main():
         elif args.command == "report":
             path = validate_run_id(args.run_id)
             print_summary(generate(path), path)
+        elif args.command == "validate-curated":
+            from .curated import validate_curated
+            require_docker()
+            with FileLock(CACHE / "evaluation.lock", timeout=0):
+                asyncio.run(validate_curated())
         else:
             # Concurrency 1 applies across evaluator invocations, not just within one Harbor job.
             with FileLock(CACHE / "evaluation.lock", timeout=0):
+                require_docker()
                 asyncio.run(new_run(args) if args.command == "run" else execute_run(validate_run_id(args.run_id)))
     except (Exception, KeyboardInterrupt) as error:
         print(f"Evaluation stopped: {error}", file=sys.stderr)

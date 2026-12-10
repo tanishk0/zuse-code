@@ -11,6 +11,8 @@ Worker agents also have [web search/fetch and durable user questions](docs/phase
 through the API and [browser UI](docs/phase-10.md); publishing requires additional GitHub App write permissions.
 Pi owns the agent loop and context management.
 
+For repeatable agent tests, see [Zuse Eval v1](evals/README.md): a curated Harbor suite with separate run folders, metrics and comparison reports.
+
 ## Run
 
 Requires Node.js 22.19+ and a running Docker engine configured for Linux containers.
@@ -39,6 +41,10 @@ infrastructure settings and a private API token. Set `ZUSE_API_KEY` and
 `ZUSE_MODEL` to a tool-capable model available on your account. Configure its
 supported context/output limits. The default endpoint is NVIDIA's OpenAI-compatible
 API; the model ID is configurable. Never commit a real key.
+
+Local Redis uses `redis://127.0.0.1:16379`. Older `.env` files using port `63799`
+must update `REDIS_URL` to match; that high port can fall in Windows' reserved
+port ranges after a Docker restart. Restart the worker after changing `.env`.
 
 ```powershell
 npm run dev -- --help

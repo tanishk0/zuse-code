@@ -1,115 +1,74 @@
-# Zuse evaluations with Harbor
+# Agent evals
 
-Harbor **0.28.0** owns task provisioning, deadlines, verification, trial results and resume state. Zuse's existing Pi **1.8.0** loop runs on the controller. Its seven tools execute only in Harbor's provisioned environment, using Pi's actual tool definitions. The evaluator never calls `DockerSandbox.create`, `SavedSession`, the production API or publishing workflows.
+Harbor runs Zuse in its task containers, applies the time limits, and grades the results. The default is **Zuse Eval v1**: 60 fixed Python repair tasks from HumanEvalFix and QuixBugs. See [the task catalog](catalog/README.md) for provenance, qualification and selection rules.
 
 ## Setup
 
-Requires Node >=22.19, npm, Git, uv, Python 3.12, and Docker Desktop with Linux containers (or a Linux Docker engine). v1's portable tool runtime supports **Linux x64/glibc**, with bash and tar in task images. Python, Node, Git, ripgrep and fd need not be installed in benchmark images; non-Git tasks receive an explicit patch-unavailable record and a bounded workspace copy.
-
-From the repository root:
+Requires Node >=22.19, uv, Python 3.12, and Docker with Linux containers. Use the repository `.env` for `ZUSE_API_KEY` and model settings.
 
 ```powershell
-npm ci --ignore-scripts
 uv sync --project evals --python 3.12 --frozen
-npm run eval -- prepare-runtime
 npm run eval -- check
 ```
 
-The ignored repo `.env` supplies `ZUSE_API_KEY`, `ZUSE_MODEL`, `ZUSE_BASE_URL`, `ZUSE_CONTEXT_WINDOW` and `ZUSE_MAX_OUTPUT_TOKENS`. Credentials remain on the controller. They are never injected into task containers or saved in the manifest.
+The first Zuse run prepares a shared Linux tool runtime. It is cached for later runs.
+The frozen catalog already records qualification; you do not need to repeat all control runs to start evaluating Zuse.
 
-The tool runtime downloads Node **22.19.0**, ripgrep **15.1.0** and fd **10.3.0**, verifies their official SHA-256 digests, installs the existing sandbox's locked npm dependencies for Linux, and archives the tool executor. Its archive hash is checked before every trial. Preparation requires internet; task runtime installation does not. The runtime is separate from benchmark source and contains no provider credentials.
-
-## Validate before benchmarks
-
-`smoke/fix-sum/` is a tiny Harbor task for checking the evaluation pipeline itself. It verifies tool routing, grading, token/call counting, cancellation and resume with a predictable answer. It is selected only by the `smoke` and `timeout-smoke` suites; its results are never included in SWE-bench Lite or Terminal-Bench scores. The scripted test uses a local fake model endpoint, so it does not spend NVIDIA requests.
+## Run
 
 ```powershell
-npm run test:eval
-npm --prefix evals test
-cd evals
-.venv/Scripts/python.exe tests/smoke_pipeline.py
-cd ..
-npm run eval -- run --suite smoke --agent nop --label negative-control
-npm run eval -- run --suite smoke --agent oracle --label positive-control
-npm run eval -- run --suite smoke --label nvidia-live-smoke
+# Default: six fixed development tasks (three from each source).
+npm run eval -- run --label first-check
+
+# Full curated set: 60 tasks, including 10 held out for release checks.
+npm run eval -- run --suite zuse-v1 --label baseline-v1
+
+# One task from each source while checking the setup.
+npm run eval -- run --limit 1 --label two-task-check
 ```
 
-On Linux, replace `.venv/Scripts/python.exe` with `.venv/bin/python`. The scripted smoke uses a local deterministic model endpoint with the **real Zuse loop, Harbor and Docker**. It exercises all seven tools, a failed command and recovery, exact token/call totals, hidden-test absence during rollout, cleanup of a detached test-reading process, new-file patch capture, and resuming completed work without another model call. It does not spend provider tokens.
+One task runs at a time, with a shared **30 RPM** limiter. Curated tasks allow ten minutes of agent time each; agents can finish earlier. A full run can take hours. Graders are bounded and run with preinstalled dependencies. Harbor does not retry tasks. Pi can retry a transient HTTP failure twice before a model response starts, keeping the same agent context. Every HTTP attempt passes through the limiter and counts as a model call; JSON also records HTTP retries and rate-limit responses. A 429 uses `Retry-After`, or a shared 60-second cooldown when no header is supplied. Waiting is cancellable and still counts against the task deadline. NVIDIA can reject requests below the configured RPM; exhausted retries produce **no valid score**, not a 0% benchmark result.
 
-`timeout-smoke` imposes a ten-second agent deadline for cancellation/failure-classification checks. A failed agent task is a recorded benchmark outcome, not necessarily a CLI failure; inspect `summary.json`. CLI errors and interrupted runs exit nonzero.
+Curated tasks use the pinned image Python directly. The optional legacy SWE-bench Lite suites (`benchmarks-smoke` and `benchmarks`) still activate their prepared `testbed` environment.
 
-## Benchmark suites
+## Results
 
-```powershell
-# One fixed task from each benchmark; agent deadline capped at five minutes.
-npm run eval -- run --suite benchmarks-smoke --agent oracle --label benchmark-controls
-npm run eval -- run --suite benchmarks-smoke --label first-benchmark-smoke
-# Run only one benchmark from a suite.
-npm run eval -- run --suite benchmarks-smoke --benchmark terminal-bench-2-1
-
-# Full benchmark task sets, only after smoke verification.
-npm run eval -- run --suite benchmarks --label baseline-v1
-```
-
-`--limit N` limits each benchmark for development. Keep development subsets fixed; do not report them as full benchmark scores. Each benchmark receives a separate Harbor job and resolution rate. There is one scored sample per task and no automatic task retries, including infrastructure retries; this avoids extra solution attempts or discarded evidence. Infrastructure failures remain recorded and visible.
-
-**SWE-bench Lite:** Harbor's catalogs currently do not provide a Lite entry. The evaluator reuses the official Harbor SWE adapter at commit `5e117052dfa4a6262c93fc5d5655473b0ce38969`, substituting the official 300-task Lite test split at revision `b0dde1093fe417d83b7184254edf8199c1f0dff5`. Grading remains the upstream SWE-bench parser and test logic. Generated tasks record upstream file hashes. Changes are task identity, the Lite loader, disabling agent networking, pinning parser Python/compatibility dependencies, and limiting Git's object graph to the exact base commit/tree (the original commit ID is preserved for verification). This removes other branches, reflogs and future/reference objects. Windows metadata generation bypasses SWE-bench's eager Linux-runner package imports; the real unmodified constants/test-spec modules run, and grading executes in Linux. Generated task packages are copied into each experiment.
-
-**Terminal-Bench 2.1:** the canonical `terminal-bench/terminal-bench-2-1` dataset is pinned by content hash `sha256:7d7bdc1cbedad549fc1140404bd4dc45e5fd0ea7c4186773687d177ad3a0699a` (revision 6, 89 tasks). Harbor downloads the task packages. Network/resource defaults come from the pinned tasks. The smoke suite explicitly caps agent time; the full suite preserves benchmark deadlines.
-
-Task packages and configuration are frozen locally. Task images may still reference upstream mutable image tags or download external dependencies. Inspect the saved environment/build logs and upstream verifier health before interpreting a score; a frozen task package alone does not make an external package registry immutable.
-
-## Limits
-
-The default is **30 requests per rolling 60 seconds**, below the NVIDIA key's **40 RPM** cap. `--rpm` accepts 1–39. Admission is at the HTTP fetch boundary, applies to compaction and other calls through the registered model stream, disables SDK retries, and persists timestamps and `Retry-After` cooldowns across tasks, processes and resumed runs. Waiting is cancellable and its duration is recorded. A controller file lock permits only one evaluator invocation at a time.
-
-This counts requests from these evaluators. Other applications using the same NVIDIA key consume the same provider quota independently; leave the ten-request headroom or use a dedicated key.
-
-## Results, comparisons and resume
-
-```powershell
-npm run eval -- resume <run-id>
-npm run eval -- report <run-id>
-npm run eval -- run --suite benchmarks-smoke --baseline <run-id> --label experiment-2
-```
-
-Each run stays under ignored `evals/runs/<run-id>/`:
+Every new run has its own `evals/runs/<UTC-timestamp>-<unique-id>/` folder:
 
 ```text
-manifest.json            # model/config, commits, source hash, limits and benchmark identities
-runtime.tar.gz           # complete pinned executable tool runtime, for Zuse runs
-tasks/                   # full frozen task packages; controller-only hidden assets
-*.config.json            # saved Harbor job configuration
-harbor/<benchmark>/      # native job/trial results, locks, logs and verifier artifacts
-  <trial>/agent/         # native Pi history, ATIF trajectory, request/context journal,
-                         # Zuse extension metrics, generated patch or explicit N/A reason
-interrupted-attempts/    # evidence preserved before Harbor replaces incomplete attempts
-summary.json
-comparison.md
-checksums.json
+comparison.md       Readable scores, task results, failure reasons and run comparisons.
+summary.json        All task metrics and benchmark totals.
+manifest.json       Model, prompt, code version, task IDs and execution limits.
+harbor/             Harbor results, verification logs, trajectories and generated patches/files.
+tasks/              Frozen benchmark task definitions, including instructions.
+*.config.json       Harbor configuration for resuming this run.
+runtime.json        Tool versions; the executable archive is shared in .cache/.
 ```
 
-New runs store source version metadata (commit, content hash and uncommitted-change flag), without copying the Zuse project or saving a source diff. Saved metrics, task identities and settings are sufficient to compare today's run with a run after future agent changes. Commits identify saved code versions; without a source snapshot or diff, uncommitted code cannot be recovered from the run archive. Historical run archives are retained as recorded.
+Metrics: success, reward, execution time, input/output tokens, model/tool calls, failed tool calls and failure reason. JSON includes overall and per-source totals: resolution rate, average reward/time/tokens/calls, tool failure rate and timeout rate. Unknown usage is `null`. Input totals include cached tokens. A failed command or missing library does not automatically make the task an infrastructure failure.
 
-Completed trial results are reused by Harbor, including legitimate failures and timeouts. Interrupted tasks restart; mid-command agent continuation is not promised. Resume of the same interrupted experiment requires unchanged source, Harbor version, model configuration, frozen tasks and job configuration. After changing the agent, start a new experiment and compare it with the earlier run; comparison does not require the old source files. Each Zuse run includes its runtime archive. Cache contents and run outputs are not committed or automatically deleted.
+```powershell
+npm run eval -- report <run-id>
+npm run eval -- resume <run-id>
+npm run eval -- run --label next-version --baseline <run-id>
+```
 
-Reports compare with the explicit baseline and latest compatible completed experiment for the same agent. Without an explicit baseline, the earliest compatible completed experiment with valid verifier rewards for every task is used. Oracle/nop controls do not automatically become Zuse baselines. Infrastructure-invalid runs remain available as previous experiments but do not automatically become baselines. Compatibility requires matching task content, reward rules and execution budgets, including RPM. Models/prompts/agent code may differ intentionally. Reports show score deltas only for complete compatible runs, plus newly solved/regressed task IDs and efficiency changes. Incompatible explicit baselines are labeled and only matching task checksums are compared.
+Reports automatically compare with earlier compatible runs. Resume skips completed tasks and requires the same code, model, tasks and configuration. After changing the agent, start a new run. Keep its shared runtime cache if it may need resuming. Source copies, provider request journals and duplicate event logs are not saved.
 
-## Metric definitions
+The curated manifest pins benchmark revisions, normalized task hashes, base image digests and test dependency versions. Harbor uploads hidden tests after execution; rollout processes are stopped before grading. First-time image builds still need package downloads. Curated tasks save a text patch and final workspace files, using a temporary before-copy that is removed after capture; Git tasks use Git's binary patch format.
 
-Harbor rewards, validity policies, timings and artifacts are authoritative. Zuse supplies usage/call counts through `AgentContext` and captures complete provider context separately from truncated UI events. Provider token totals include cached input; unknown/incomplete usage is `null`, with reported-task coverage. Placeholder model prices are never reported as billed cost.
+## Development checks
 
-- Resolution rate: solved / planned tasks, separately for each benchmark. Partial runs are provisional lower bounds and include coverage.
-- Success requires a valid verifier reward meeting the suite's explicit threshold (default `reward >= 1`).
-- Average reward uses valid rewards. Average tokens/time/calls use known values and expose coverage.
-- Tool failure rate: failed completed tool calls / completed tool calls; in-flight calls are recorded by the difference from started calls.
-- Timeout rate: agent-timeout tasks / completed tasks. Agent timeouts remain failures. Infrastructure and verifier timeouts retain separate classifications.
-- A secondary resolution rate excludes confirmed infrastructure/configuration/benchmark-invalid tasks, with denominator counts shown.
+```powershell
+npm --prefix evals test
+npm run test:eval
+# Optional: repeat reference/no-op qualification for the frozen set (Docker, no model calls).
+npm run eval -- validate-curated
+# Real Harbor/Docker pipeline using a local fake model; no NVIDIA requests:
+cd evals
+.venv/Scripts/python.exe tests/smoke_pipeline.py
+# Probe both curated Python images through Zuse, without solving tasks or using NVIDIA:
+.venv/Scripts/python.exe tests/curated_pipeline.py
+```
 
-Agent, infrastructure, configuration, benchmark and unknown failures remain distinct. Raw Harbor exceptions and reward-validity flags are retained. Markdown, JSON and terminal output are the v1 interface.
-
-## Verifier boundary
-
-Harbor uploads `tests/` only after the Zuse rollout. Zuse never receives the task package, reference solution or controller artifacts. Setup rejects reserved `/tests`, `/solution` and `/solutions` paths already present in the image and rejects task build contexts containing reserved hidden-asset directories. Before grading, the controller stops the Node agent and reaps processes created during rollout, including descendants that detached from their original process group. Cleanup failure prevents grading.
-
-This is **temporal isolation** for canonical shared-environment benchmark verifiers. It is not a claim of tamper-proof grading against a malicious root agent. Image contents and benchmark-specific leakage still need review; public benchmark reference solutions cannot be made secret on the public internet. Existing task network policies are retained for Terminal-Bench. The recorded cleanup policy removes rollout-created background services too; tasks requiring a newly started service during grading need task-specific treatment and parity checks before interpreting their scores. Separate verifier environments require task-specific artifact transfer and parity validation; they are not enabled globally because a fresh verifier does not inherit arbitrary Terminal-Bench filesystem/runtime changes.
+On Linux use `.venv/bin/python`. The small `smoke/fix-sum` fixture is only for testing the integration; its results are separate from benchmark scores.
