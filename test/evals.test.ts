@@ -46,3 +46,18 @@ test("Retry-After delays subsequent admissions across tasks", async () => {
     assert.ok(Date.now() - before >= 150);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+test("provider cooldown handles HTTP dates and missing Retry-After", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "zuse-rate-"));
+  try {
+    const path = join(directory, "provider.json");
+    const limiter = new RequestLimiter(path);
+    await limiter.acquire();
+    const retryAt = new Date(Date.now() + 10_000).toUTCString();
+    await limiter.defer(retryAt);
+    assert.equal(JSON.parse(await readFile(path, "utf8")).blockedUntil, Date.parse(retryAt));
+    const before = Date.now();
+    await limiter.defer(null);
+    assert.ok(JSON.parse(await readFile(path, "utf8")).blockedUntil >= before + 60_000);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});

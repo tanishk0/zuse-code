@@ -39,9 +39,10 @@ export class RequestLimiter {
   }
 
   async defer(retryAfter: string | null): Promise<void> {
-    const seconds = retryAfter === null ? NaN : Number(retryAfter);
-    const until = Number.isFinite(seconds) ? Date.now() + Math.max(0, seconds) * 1000
-      : Math.max(Date.now() + 60_000, Date.parse(retryAfter ?? "") || 0);
+    const value = retryAfter?.trim();
+    const seconds = value ? Number(value) : NaN;
+    const parsed = Number.isFinite(seconds) ? Date.now() + Math.max(0, seconds) * 1000 : Date.parse(value ?? "");
+    const until = Number.isFinite(parsed) ? Math.max(Date.now(), parsed) : Date.now() + 60_000;
     const release = await lockfile.lock(this.path, { realpath: false, retries: 20 });
     try {
       const state = JSON.parse(await readFile(this.path, "utf8")) as { starts: number[]; blockedUntil: number };

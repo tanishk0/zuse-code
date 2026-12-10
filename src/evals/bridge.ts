@@ -1,8 +1,7 @@
 // Only structured tool requests cross this pipe. No local filesystem/shell implementation is enabled.
 import { createInterface } from "node:readline";
-import { mkdir, appendFile, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { createHash } from "node:crypto";
 import { lazyStream, type StreamFunction } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/compat";
 import { SessionManager, createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition,
@@ -24,7 +23,6 @@ const logs = resolve(init.logs);
 await mkdir(logs, { recursive: true });
 const scrub = (value: unknown) => JSON.parse(JSON.stringify(value, (_key, item: unknown) =>
   typeof item === "string" ? item.split(config.apiKey).join("[REDACTED]") : item));
-const record = async (value: unknown) => appendFile(resolve(logs, "requests.jsonl"), JSON.stringify(scrub(value)) + "\n");
 const limiter = new RequestLimiter(init.limiter, init.rpm);
 const controller = new AbortController();
 process.on("SIGTERM", () => controller.abort());
@@ -59,28 +57,37 @@ const tools: ToolDefinition[] = factories.map((factory) => {
     }) };
 });
 let calls = 0, waitMs = 0;
+let httpRetries = 0, rateLimitResponses = 0;
 let usageComplete = true;
 let input = 0, output = 0, cache = 0;
 let failureClass: string | undefined;
 const stream: StreamFunction = (model, context, options) => lazyStream(model, async () => {
-  // Captures the effective prompt/tool context, including compaction calls, without provider credentials.
-  await record({ type: "model.context", context, sha256: createHash("sha256").update(JSON.stringify(context)).digest("hex") });
   const transport = modelRequest(120_000, options?.signal);
+  let attempts = 0, throttledAt: number | undefined;
   const upstream = openAICompletionsApi().streamSimple(model, context, { ...options,
-    apiKey: config.apiKey, maxTokens: config.maxTokens, maxRetries: 0, timeoutMs: 150_000,
+    // Pi retries only requests rejected before streaming. Agent turns and tools are not replayed.
+    apiKey: config.apiKey, maxTokens: config.maxTokens, maxRetries: 2, timeoutMs: 150_000,
     signal: transport.signal,
     fetch: async (...args) => {
-      // Every HTTP attempt is admitted here; automatic SDK retries are disabled.
-      waitMs += await limiter.acquire(transport.signal);
+      // Retries pass through the same persisted limiter and provider cooldown.
+      const admissionWait = await limiter.acquire(transport.signal);
+      waitMs += throttledAt === undefined ? admissionWait : Date.now() - throttledAt;
+      throttledAt = undefined;
+      if (attempts++) httpRetries++;
       calls++;
-      await record({ type: "request.started", call: calls, timestamp: new Date().toISOString() });
       try {
         const response = await transport.fetch(...args);
-        if (!response.ok) {
+        if (response.ok) failureClass = undefined;
+        else {
           failureClass = [400, 401, 403, 404, 422].includes(response.status) ? "configuration" : "infrastructure";
-          if (response.status === 429) await limiter.defer(response.headers.get("retry-after"));
+          if (response.status === 429) {
+            rateLimitResponses++;
+            throttledAt = Date.now();
+            await limiter.defer(response.headers.get("retry-after"));
+            send({ type: "provider_status", message: `Provider returned HTTP 429 (attempt ${attempts}/3). ` +
+              (attempts < 3 ? "Waiting for the shared cooldown before retrying this request." : "Retry limit reached; no valid task score.") });
+          }
         }
-        await record({ type: "request.response", call: calls, status: response.status });
         return response;
       } catch (error) { failureClass = "infrastructure"; throw error; }
     },
@@ -95,7 +102,6 @@ const stream: StreamFunction = (model, context, options) => lazyStream(model, as
           usageComplete &&= known;
           if (known) { input += message.usage.input + message.usage.cacheRead + message.usage.cacheWrite;
             output += message.usage.output; cache += message.usage.cacheRead; }
-          await record({ type: "model.result", message, usageKnown: known });
         }
         yield event;
       }
@@ -112,6 +118,7 @@ const agent = await createMinimalAgent(config, logs, { tools, toolWorkspace: ini
 try {
   const status = await agent.prompt(init.instruction, (event) => send({ type: "event", event }), controller.signal);
   const result = { status, failureClass, llmCalls: calls, rateLimitWaitMs: waitMs, usageComplete: usageComplete && calls > 0,
+    httpRetries, rateLimitResponses,
     inputTokens: usageComplete && calls > 0 ? input : null, outputTokens: usageComplete && calls > 0 ? output : null,
     cacheTokens: usageComplete && calls > 0 ? cache : null, promptVersion: AGENT_PROMPT_VERSION };
   await writeFile(resolve(logs, "zuse.json"), JSON.stringify(result, null, 2));
