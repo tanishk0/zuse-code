@@ -60,7 +60,7 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
   const identities = new Map([[token, owner], [otherToken, other]]);
   let service = new SessionService(repository, objects, config, new Map([["fixture", workspace]]));
   let app = createApp(service, identities);
-  const settings = { ...jobSettings({ REDIS_URL: "redis://127.0.0.1:63799" }), prefix: `test_${randomUUID().replaceAll("-", "")}`, pollMs: 100, lockDuration: 3000, stalledInterval: 1000 };
+  const settings = { ...jobSettings({ REDIS_URL: "redis://127.0.0.1:16379" }), prefix: `test_${randomUUID().replaceAll("-", "")}`, pollMs: 100, lockDuration: 3000, stalledInterval: 1000 };
   const worker = new AgentWorker(repository, objects, config, settings);
   async function waitForRun(id: string) {
     const deadline = Date.now() + 45000;
@@ -182,7 +182,7 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
     await app.close();
     await worker.close();
     const { Queue } = await import("bullmq");
-    const cleanup = new Queue("runs", { prefix: settings.prefix, connection: { host: "127.0.0.1", port: 63799 } });
+    const cleanup = new Queue("runs", { prefix: settings.prefix, connection: { host: "127.0.0.1", port: 16379 } });
     await cleanup.obliterate({ force: true }); await cleanup.close();
     for (const id of sessionIds) await objects.removeSession(id);
     await objects.client.send(new DeleteBucketCommand({ Bucket: bucket })).catch(() => {}); objects.close();

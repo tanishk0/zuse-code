@@ -48,7 +48,7 @@ async function harness(web?: WebService) {
   const model = { apiKey: "tools-model-secret", model: "test", baseUrl: `http://127.0.0.1:${address.port}/v1`, contextWindow: 32768, maxTokens: 4096, timeoutMs: 30000 };
   const identities = new Map([["a".repeat(48), owner], ["b".repeat(48), other]]), headers = { authorization: `Bearer ${"a".repeat(48)}` }, otherHeaders = { authorization: `Bearer ${"b".repeat(48)}` };
   let service = new SessionService(repository, objects, model, new Map([["fixture", workspace]])), app = createApp(service, identities);
-  const settings = { ...jobSettings({ REDIS_URL: "redis://127.0.0.1:63799" }), prefix: `tools_${randomUUID().replaceAll("-", "")}`, pollMs: 100 };
+  const settings = { ...jobSettings({ REDIS_URL: "redis://127.0.0.1:16379" }), prefix: `tools_${randomUUID().replaceAll("-", "")}`, pollMs: 100 };
   const workers: AgentWorker[] = [], sessions: string[] = [];
   return { repository, owner, other, objects, headers, otherHeaders, responses, requests, get app() { return app; }, get service() { return service; },
     async session() { const row = await service.create(owner, "fixture", "Tools task"); sessions.push(row.id); return row.id as string; },

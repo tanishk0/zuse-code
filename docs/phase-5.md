@@ -24,7 +24,7 @@ npm run api
 npm run worker
 ```
 
-Compose adds Redis on `127.0.0.1:63799`, with append-only persistence, a named volume,
+Compose adds Redis on `127.0.0.1:16379`, with append-only persistence, a named volume,
 and no key eviction. Setup adds the missing Redis URL and applies migration 002
 without changing existing credentials. Stop any old Phase 4 API before upgrading.
 The API does not require the model API key; the worker and direct CLI do.

@@ -55,7 +55,7 @@ async function harness() {
   const address = server.address(); assert.ok(address && typeof address !== "string");
   const model: AgentConfig = { apiKey: "job-test-key", model: "test", baseUrl: `http://127.0.0.1:${address.port}/v1`,
     contextWindow: 32768, maxTokens: 4096, timeoutMs: 30000 };
-  const settings = { ...jobSettings({ REDIS_URL: "redis://127.0.0.1:63799" }),
+  const settings = { ...jobSettings({ REDIS_URL: "redis://127.0.0.1:16379" }),
     prefix: `jobs_${randomUUID().replaceAll("-", "")}`, pollMs: 100, leaseMs: 5000, lockDuration: 3000, stalledInterval: 1000 };
   const repository = new Repository(pool); const owner = randomUUID(); await repository.user(owner);
   const service = new SessionService(repository, objects, model, new Map([["fixture", workspace]]));

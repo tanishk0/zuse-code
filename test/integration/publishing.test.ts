@@ -92,7 +92,7 @@ test("reviews bind explicit approval to immutable trees and publishing reconcile
   const service = new SessionService(repository, objects, model, new Map(), github, async (_source, _token, file) => { await copyFile(fixture.initial, file); });
   const token = "a".repeat(48), headers = { authorization: `Bearer ${token}` }, otherHeaders = { authorization: `Bearer ${"b".repeat(48)}` };
   const app = createApp(service, new Map([[token, owner], ["b".repeat(48), other]]));
-  const jobs = { ...jobSettings({ REDIS_URL: "redis://127.0.0.1:63799" }), prefix: `pub_${randomUUID().replaceAll("-", "")}`, pollMs: 100 };
+  const jobs = { ...jobSettings({ REDIS_URL: "redis://127.0.0.1:16379" }), prefix: `pub_${randomUUID().replaceAll("-", "")}`, pollMs: 100 };
   let worker = new PublishingWorker(repository, service.reviews, jobs, github); const sessions: string[] = [];
   async function checkpoint(session: string, extra?: string) {
     const store = await PostgresSessionStore.open(repository, objects, session, owner), saved = await store.committed();

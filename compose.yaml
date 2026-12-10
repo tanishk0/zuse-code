@@ -2,9 +2,10 @@
 services:
   redis:
     image: redis:7-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
+    restart: unless-stopped
     command: redis-server --appendonly yes --appendfsync everysec --maxmemory-policy noeviction
     ports:
-      - "127.0.0.1:63799:6379"
+      - "127.0.0.1:16379:6379"
     volumes:
       - redis-data:/data
     healthcheck:

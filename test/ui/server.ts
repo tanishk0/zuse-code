@@ -122,7 +122,7 @@ const model = {
   timeoutMs: 60000,
 };
 const settings = {
-  ...jobSettings({ REDIS_URL: "redis://127.0.0.1:63799" }),
+  ...jobSettings({ REDIS_URL: "redis://127.0.0.1:16379" }),
   prefix: schema,
   pollMs: 100,
 };
@@ -151,7 +151,7 @@ async function stop() {
   }
   const queue = new Queue("runs", {
     prefix: settings.prefix,
-    connection: { host: "127.0.0.1", port: 63799 },
+    connection: { host: "127.0.0.1", port: 16379 },
   });
   await queue.obliterate({ force: true });
   await queue.close();
