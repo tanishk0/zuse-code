@@ -42,7 +42,7 @@ def convert(logs: Path, model: str, version: str):
         steps = [{"step_id": 1, "source": "system", "message": "Agent stopped before recording messages."}]
     trajectory = Trajectory.model_validate({"schema_version": "ATIF-v1.8", "session_id": logs.parent.name,
         "agent": {"name": "zuse", "version": version, "model_name": model}, "steps": steps,
-        "notes": "Native Pi messages; requests.jsonl also retains effective prompts and compaction/model requests."})
+        "notes": "Agent messages and tool results from the native Pi session."})
     # Harbor 0.28 also reads this with the platform's default encoding. ASCII JSON is
     # lossless and keeps Unicode model/tool text readable on Windows cp1252 controllers.
     (logs / "trajectory.json").write_text(json.dumps(trajectory.model_dump(mode="json", exclude_none=True), ensure_ascii=True, indent=2), encoding="utf-8")

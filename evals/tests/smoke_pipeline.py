@@ -31,6 +31,16 @@ class Model(BaseHTTPRequestHandler):
             self.send_response(503)
             self.end_headers()
             return
+        # Reject one request before streaming; its retry must preserve context and not repeat tools.
+        if index == 2:
+            self.send_response(429)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Retry-After", "0.05")
+            self.end_headers()
+            self.wfile.write(b'{"status":429,"title":"Too Many Requests"}')
+            return
+        if index > 2:
+            index -= 1
         if index < len(tools):
             name, arguments = tools[index]
             delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": f"call-{index}", "type": "function",
@@ -64,12 +74,20 @@ if __name__ == "__main__":
         run_dir = runs[-1].parent
         summary = json.loads((run_dir / "summary.json").read_text())
         row = summary["tasks"][0]
+        assert not (run_dir / "source").exists()
+        assert not (run_dir / "runtime.tar.gz").exists()
+        assert not (run_dir / "checksums.json").exists()
+        for logs in (run_dir / "harbor").glob("*/*/agent"):
+            assert not (logs / "requests.jsonl").exists()
+            assert not (logs / "events.jsonl").exists()
         if timeout_mode:
             assert not row["success"] and row["agent_timeout"] and row["failure_class"] == "agent", row
             assert row["input_tokens"] is None, row
         else:
             assert row["success"], row
-            assert row["llm_calls"] == len(tools) + 1, row
+            assert row["llm_calls"] == len(tools) + 2, row
+            assert row["rate_limit_responses"] == 1 and row["http_retries"] == 1, row
+            assert calls[2] == calls[3], "429 retry must reuse the same context"
             assert row["tool_calls"] == len(tools) and row["failed_tool_calls"] == 1, row
             assert row["input_tokens"] == 100 * (len(tools) + 1) and row["output_tokens"] == 20 * (len(tools) + 1), row
             patch = Path(row["artifacts"]["patch"]).read_text()
@@ -78,8 +96,8 @@ if __name__ == "__main__":
         result_paths = list((run_dir / "harbor").glob("*/*/result.json"))
         before = {str(p): p.read_bytes() for p in result_paths}
         subprocess.run([sys.executable, "-m", "zuse_harbor", "resume", run_dir.name], cwd=ROOT / "evals", env=env, check=True)
-        assert len(calls) == (1 if timeout_mode else len(tools) + 1), len(calls)
+        assert len(calls) == (1 if timeout_mode else len(tools) + 2), len(calls)
         assert all(Path(p).read_bytes() == content for p, content in before.items())
-        print("Harbor timeout and resume passed." if timeout_mode else "Harbor smoke passed: all seven tools, failed-tool recovery, usage, isolation, patch, artifacts and completed-task resume.")
+        print("Harbor timeout and resume passed." if timeout_mode else "Harbor smoke passed: HTTP 429 recovery, all seven tools, failed-tool recovery, usage, isolation, patch, artifacts and completed-task resume.")
     finally:
         server.shutdown()
