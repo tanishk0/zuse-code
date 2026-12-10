@@ -1,0 +1,6 @@
+{
+  "benchmarks": [
+    {"name": "humanevalfix", "adapter": "curated-v1", "dataset": {}},
+    {"name": "quixbugs", "adapter": "curated-v1", "dataset": {}}
+  ]
+}

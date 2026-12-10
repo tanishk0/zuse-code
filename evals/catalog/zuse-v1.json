@@ -1,0 +1,1608 @@
+{
+  "schema_version": 1,
+  "name": "Zuse Eval v1",
+  "validated_at": "2026-12-10T18:08:06.233741+00:00",
+  "seed": "zuse-eval-v1-2026-12",
+  "selection": "First 30 qualifying tasks per source in SHA-256(seed + upstream task ID) order; no model outcomes used.",
+  "task_count": 60,
+  "development_tasks": 50,
+  "held_out_tasks": 10,
+  "scope": "Python function repair, not a full repository engineering benchmark",
+  "sources": {
+    "humanevalfix": {
+      "dataset": "bigcode/humanevalfix",
+      "ref": "sha256:f3188245370b2ea142c6442591299c955202cfdf822371b4c6e9e5baf7dafe32",
+      "image": "python:3.12-bookworm",
+      "url": "https://huggingface.co/datasets/bigcode/humanevalpack",
+      "license": "MIT"
+    },
+    "quixbugs": {
+      "dataset": "quixbugs/quixbugs",
+      "ref": "sha256:ca0bfa8d0092da50f9421e94e2c77c34be92bd2b2e50e562c6547d92edb896d1",
+      "image": "python:3.11-slim",
+      "url": "https://github.com/jkoppel/QuixBugs",
+      "license": "MIT"
+    }
+  },
+  "recipe": {
+    "version": 1,
+    "images": {
+      "humanevalfix": "python@sha256:d1f53c761efb83cc3c238a8ee02e85384c7482f2b282fcbc817e5a38e3d55cd7",
+      "quixbugs": "python@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34"
+    },
+    "dependencies": "pytest==8.4.1 numpy==2.2.6 pytest-timeout==2.4.0",
+    "verifier_timeout_seconds": 60,
+    "pytest_timeout_seconds": 5,
+    "network": "disabled during agent and verifier",
+    "modifications": [
+      "digest-pinned base images",
+      "preinstalled pinned test dependencies",
+      "offline verifier bootstrap with unchanged assertions",
+      "bounded verifier execution and JUnit logs",
+      "agent and verifier network disabled"
+    ]
+  },
+  "tasks": [
+    {
+      "id": "humanevalfix/python-71",
+      "source": "humanevalfix",
+      "name": "python-71",
+      "upstream_name": "bigcode/python-71",
+      "upstream_content_hash": "5016b54cac46ab849d716f6f802fb2b592a052604c20e921452a7c350b699df2",
+      "task_digest": "31dabfd6050fe52e0f01bf554d0f9911c60f14b8d85a5895405bc56b0be4a4da",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-71-31dabfd605/python-71__9Yi3Pqi/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-71-31dabfd605/python-71__HMbV8kt/result.json"
+        }
+      },
+      "title": "triangle_area",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-112",
+      "source": "humanevalfix",
+      "name": "python-112",
+      "upstream_name": "bigcode/python-112",
+      "upstream_content_hash": "8bc772276de910d4277235a6e098fe011e93fc8c728eb2d9551095d30c507152",
+      "task_digest": "53f8ef48496172b9ced77027e9039d308f9a1a7997a0f9d2f74304d81d814201",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-112-53f8ef4849/python-112__3QhUfB9/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-112-53f8ef4849/python-112__73v4odS/result.json"
+        }
+      },
+      "title": "reverse_delete",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-89",
+      "source": "humanevalfix",
+      "name": "python-89",
+      "upstream_name": "bigcode/python-89",
+      "upstream_content_hash": "bd8065ba5362e8570173253be3a386c945793c518a9f990e987f3dda1f71f6d2",
+      "task_digest": "2c6bdfb5589d895f5ecdc7c6a2d13d59e3defb4515ec599c746c4635431f79f4",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-89-2c6bdfb558/python-89__5zf6WcL/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-89-2c6bdfb558/python-89__H7tk4RN/result.json"
+        }
+      },
+      "title": "encrypt",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-91",
+      "source": "humanevalfix",
+      "name": "python-91",
+      "upstream_name": "bigcode/python-91",
+      "upstream_content_hash": "31e50082279551028e0db9d9de7a1b8bf10551c9e178559484bece404926af1c",
+      "task_digest": "275af8b08ac0b46eecbf74e983d24262f75628f315fe408c9fb98f2867f0ba0d",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-91-275af8b08a/python-91__n6pfZ8H/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-91-275af8b08a/python-91__UJTNQWJ/result.json"
+        }
+      },
+      "title": "is_bored",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-36",
+      "source": "humanevalfix",
+      "name": "python-36",
+      "upstream_name": "bigcode/python-36",
+      "upstream_content_hash": "b219d03dc2c7cfde72adc8461e6c2f3cea747f303a9537aeaa685a0a825113c9",
+      "task_digest": "d52c22b85a31c84cdc14120a13744b46c12f84d414b4a682a5292845a504dc6b",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-36-d52c22b85a/python-36__38MqLq3/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-36-d52c22b85a/python-36__UGE2G8w/result.json"
+        }
+      },
+      "title": "fizz_buzz",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-99",
+      "source": "humanevalfix",
+      "name": "python-99",
+      "upstream_name": "bigcode/python-99",
+      "upstream_content_hash": "a964898096ec848286d5449306fea972a2b6c2821c5ad57cc1d7e27a539ef882",
+      "task_digest": "d6ff14dfd0f6acb36d7b493d27a7f15a18c3b6fdff8e51623a74fbbab892b4bb",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-99-d6ff14dfd0/python-99__empVuts/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-99-d6ff14dfd0/python-99__JwyPhvq/result.json"
+        }
+      },
+      "title": "closest_integer",
+      "category": "numeric",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-127",
+      "source": "humanevalfix",
+      "name": "python-127",
+      "upstream_name": "bigcode/python-127",
+      "upstream_content_hash": "9a8a09ba652a0b4791b836aa7ba75cf3cc9b627570727f616c5b915bd37280c6",
+      "task_digest": "897c197dd885d2d3bb79532330ad89dd73c2f9265714d0d24dbe1064011ca9c7",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-127-897c197dd8/python-127__HPS6QFS/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-127-897c197dd8/python-127__WmmyQoo/result.json"
+        }
+      },
+      "title": "intersection",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-115",
+      "source": "humanevalfix",
+      "name": "python-115",
+      "upstream_name": "bigcode/python-115",
+      "upstream_content_hash": "161683e2da739af0c7fabd3aaedaebe6478419943c5034c6fd6be2cf0652a46a",
+      "task_digest": "e1baa0d94b2ff4c3135ecc491baf1180d66e54be24497789713a711b71e8c265",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-115-e1baa0d94b/python-115__Pd6sp95/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-115-e1baa0d94b/python-115__RPLZRV2/result.json"
+        }
+      },
+      "title": "max_fill",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-161",
+      "source": "humanevalfix",
+      "name": "python-161",
+      "upstream_name": "bigcode/python-161",
+      "upstream_content_hash": "a078d44ebac662e6cf10d0ec0ef1a74973c11ee75502bdc0546b8ada30836404",
+      "task_digest": "4847f3b2bc58038fa54e114e7a368cc397e86f665be6ee04475a34a820ca64cf",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-161-4847f3b2bc/python-161__9HmBDnF/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-161-4847f3b2bc/python-161__ULxTBMi/result.json"
+        }
+      },
+      "title": "solve",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-57",
+      "source": "humanevalfix",
+      "name": "python-57",
+      "upstream_name": "bigcode/python-57",
+      "upstream_content_hash": "f47389d592561e5fcc54c7effcd3f4bc85ef1f0f55626e902d5c4a72544b17e1",
+      "task_digest": "2e398b17e3e8f6a431aff1aa5536a60f418bb50222561cda86ef9d8f1647df43",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-57-2e398b17e3/python-57__o6uqMAH/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-57-2e398b17e3/python-57__YpeucBV/result.json"
+        }
+      },
+      "title": "monotonic",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-118",
+      "source": "humanevalfix",
+      "name": "python-118",
+      "upstream_name": "bigcode/python-118",
+      "upstream_content_hash": "2698f2f2c2b9c8fe1d3ddf5b789b26acea46b9504048ff6aa615b3fd2163295b",
+      "task_digest": "6e536a39daa6de844d9bd3ff565e68d8b48c3349c723e24efa66d7f09442f5b4",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-118-6e536a39da/python-118__MjMresU/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-118-6e536a39da/python-118__VBHcaS9/result.json"
+        }
+      },
+      "title": "get_closest_vowel",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-65",
+      "source": "humanevalfix",
+      "name": "python-65",
+      "upstream_name": "bigcode/python-65",
+      "upstream_content_hash": "3c1c0a4b1acbbeb28fd43693634535708dfbec1efdb0adfd793bbe4346eedc9d",
+      "task_digest": "909e7a93dc7621d6d0ced615c3797a7f19b0a9a0ee119f5f5ee80a0f882b8f54",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-65-909e7a93dc/python-65__Kr4mJVW/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-65-909e7a93dc/python-65__p4wRjRB/result.json"
+        }
+      },
+      "title": "circular_shift",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-78",
+      "source": "humanevalfix",
+      "name": "python-78",
+      "upstream_name": "bigcode/python-78",
+      "upstream_content_hash": "f1d838a6b41fa59a59570de1611a8c47982ffea25d86bf6693e4e50469af33b0",
+      "task_digest": "50892bd7e11910ca3137ed8fa750d064866d345978007b96a82c13f430215b69",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-78-50892bd7e1/python-78__3LxLbxF/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-78-50892bd7e1/python-78__kP4gzdb/result.json"
+        }
+      },
+      "title": "hex_key",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-98",
+      "source": "humanevalfix",
+      "name": "python-98",
+      "upstream_name": "bigcode/python-98",
+      "upstream_content_hash": "3c849a9ce4d461ddaf42fcb8d29a8cc08a112792a1bc2be84139a8ddca2f7792",
+      "task_digest": "86e6a916b86f9d5d55fa54f6f448768e6ea952176c70642aeffcfe58572b2112",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-98-86e6a916b8/python-98__5Bf7f2u/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-98-86e6a916b8/python-98__u4gpNez/result.json"
+        }
+      },
+      "title": "count_upper",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-145",
+      "source": "humanevalfix",
+      "name": "python-145",
+      "upstream_name": "bigcode/python-145",
+      "upstream_content_hash": "394cea856e6bd37a9b23542b5e9683768cbbe219d20d515c23462ad5374c99c3",
+      "task_digest": "7347f13fe38a8b2e96d4a9d9cf6c42949c74de428246d20742d7a92cc1f30d06",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-145-7347f13fe3/python-145__3SqSCwa/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-145-7347f13fe3/python-145__AffJByh/result.json"
+        }
+      },
+      "title": "order_by_points",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-6",
+      "source": "humanevalfix",
+      "name": "python-6",
+      "upstream_name": "bigcode/python-6",
+      "upstream_content_hash": "a5f278b40a437ad7c300ee633d07117f9ba826e809d1b9a25605d933f892362a",
+      "task_digest": "d805e16db75dbe704986107d3c92944945818abbc64e2159dc93e85d323d0bde",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-6-d805e16db7/python-6__C6jwajU/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-6-d805e16db7/python-6__JDDYXWo/result.json"
+        }
+      },
+      "title": "parse_nested_parens",
+      "category": "strings",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-5",
+      "source": "humanevalfix",
+      "name": "python-5",
+      "upstream_name": "bigcode/python-5",
+      "upstream_content_hash": "90964a1ba5fe278cbe675bbeb33e43048acf8fa1658f149a3a1efd95779ca697",
+      "task_digest": "30afaf8bcda03d14b21c96431cd532b13303f1f807f7b06e512d73fee039e1d3",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-5-30afaf8bcd/python-5__guAnxB8/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-5-30afaf8bcd/python-5__SqsMEAr/result.json"
+        }
+      },
+      "title": "intersperse",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-149",
+      "source": "humanevalfix",
+      "name": "python-149",
+      "upstream_name": "bigcode/python-149",
+      "upstream_content_hash": "4723a1f8f6c5f73622e421e0bb74531de4fb4eb8b7b9384c28c739575de898f3",
+      "task_digest": "20ec52c0f5281ab979c3f1766ce2b1992d1ead3fc4e4b655b3934ba44f47012d",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-149-20ec52c0f5/python-149__fBgXyda/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-149-20ec52c0f5/python-149__J8Zjd66/result.json"
+        }
+      },
+      "title": "sorted_list_sum",
+      "category": "sorting-search",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-152",
+      "source": "humanevalfix",
+      "name": "python-152",
+      "upstream_name": "bigcode/python-152",
+      "upstream_content_hash": "4e99d86265d042d03cbe60392cb4edca6be2f15ca2147ea7bcc433bc93efa92d",
+      "task_digest": "224a0721867148582ac5c4f4c3a0702c87b66e051e63ce0a98a72f0f6876606b",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-152-224a072186/python-152__aKTYiCV/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-152-224a072186/python-152__V7wFRN3/result.json"
+        }
+      },
+      "title": "compare",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-52",
+      "source": "humanevalfix",
+      "name": "python-52",
+      "upstream_name": "bigcode/python-52",
+      "upstream_content_hash": "3a26509deabb1ab711c78836df7810d2357b98c5c8953b73eae604411542ddce",
+      "task_digest": "706517b0b4bd77a44299290a644d98226f4c5f11e49c1e4f91b6d793b48ebcc1",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-52-706517b0b4/python-52__3QY9H5A/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-52-706517b0b4/python-52__s4vtJN3/result.json"
+        }
+      },
+      "title": "below_threshold",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-3",
+      "source": "humanevalfix",
+      "name": "python-3",
+      "upstream_name": "bigcode/python-3",
+      "upstream_content_hash": "0adea92a707ba1ec684d5f07d976884c6d4595ba46cfa35f74bf67cdbc6d13c5",
+      "task_digest": "d448d7d3324c4a197cccad19bba198cd0fd23382468f7695ef429bd5a083e3ed",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-3-d448d7d332/python-3__68mxtBY/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-3-d448d7d332/python-3__SmFnVkP/result.json"
+        }
+      },
+      "title": "below_zero",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-38",
+      "source": "humanevalfix",
+      "name": "python-38",
+      "upstream_name": "bigcode/python-38",
+      "upstream_content_hash": "abe68b243054f99cd507d7755d079ad26218162c774433e221081243fbb0dfed",
+      "task_digest": "124433113570e545d9785fab430d9241c69ded7547605e6f8356bbbedd61ada0",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-38-1244331135/python-38__SgHhaaV/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-38-1244331135/python-38__ubrBbbm/result.json"
+        }
+      },
+      "title": "encode_cyclic",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-73",
+      "source": "humanevalfix",
+      "name": "python-73",
+      "upstream_name": "bigcode/python-73",
+      "upstream_content_hash": "278d049032042bc48a967a786db805d900f3a7b2e1d91035cffc3ab6f4754721",
+      "task_digest": "47289b684bc92ff01561fe6a24e841d3851506c906b9c4d5691f520c7c9ac713",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-73-47289b684b/python-73__5uijdeh/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-73-47289b684b/python-73__ABLoJy2/result.json"
+        }
+      },
+      "title": "smallest_change",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-117",
+      "source": "humanevalfix",
+      "name": "python-117",
+      "upstream_name": "bigcode/python-117",
+      "upstream_content_hash": "96def4f2958b68d13c7d175b88597970816a4a378bb9f7dbde9e942cabde20f7",
+      "task_digest": "c4cd4fdf95c54f26a29024e815da46d93638ed0a615156a472f491d9340f8f65",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-117-c4cd4fdf95/python-117__rRzp3kb/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-117-c4cd4fdf95/python-117__vf8KvJ7/result.json"
+        }
+      },
+      "title": "select_words",
+      "category": "strings",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-97",
+      "source": "humanevalfix",
+      "name": "python-97",
+      "upstream_name": "bigcode/python-97",
+      "upstream_content_hash": "eae95a8b319d61b34b9eab6a4f45a7875efe7fc16e61e885267baf2014a64152",
+      "task_digest": "c142f86131cfd44b3bdcd2143c864780f644e728113cc78d103dadfcf522adaa",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-97-c142f86131/python-97__nyhykkq/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-97-c142f86131/python-97__vBjZaHJ/result.json"
+        }
+      },
+      "title": "multiply",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-128",
+      "source": "humanevalfix",
+      "name": "python-128",
+      "upstream_name": "bigcode/python-128",
+      "upstream_content_hash": "400531de7af4c11947760c01d48dfa46f0896bc66ade6cbd6477a4a1f56035bc",
+      "task_digest": "6e027d02dd4a76da296be0a6898438f758b5f3caa82cfca182fbe0e4de87e0d2",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-128-6e027d02dd/python-128__F2vgswT/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-128-6e027d02dd/python-128__QUnBVH2/result.json"
+        }
+      },
+      "title": "prod_signs",
+      "category": "sequence-logic",
+      "split": "held-out",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-54",
+      "source": "humanevalfix",
+      "name": "python-54",
+      "upstream_name": "bigcode/python-54",
+      "upstream_content_hash": "d926a0806d1779815997348e866155ef557bca5ef769fdc38dbedd0fb0dcc3a9",
+      "task_digest": "03be4cf16c5af5d96f67516599d50c3d79f483f39644edd1df7bfd76687430c4",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-54-03be4cf16c/python-54__2eKid7e/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-54-03be4cf16c/python-54__7z57VUg/result.json"
+        }
+      },
+      "title": "same_chars",
+      "category": "sequence-logic",
+      "split": "held-out",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-119",
+      "source": "humanevalfix",
+      "name": "python-119",
+      "upstream_name": "bigcode/python-119",
+      "upstream_content_hash": "3f4e247ac92f04244e9f4280834483e76a85431c442cf6d22675162b37be6f9c",
+      "task_digest": "c139fa0a419e44f21017d83c6f6b69a80feefd767a7f954c39988bc584be809c",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-119-c139fa0a41/python-119__DcxHQiv/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-119-c139fa0a41/python-119__Yu8bDRC/result.json"
+        }
+      },
+      "title": "match_parens",
+      "category": "strings",
+      "split": "held-out",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-81",
+      "source": "humanevalfix",
+      "name": "python-81",
+      "upstream_name": "bigcode/python-81",
+      "upstream_content_hash": "8bebad69c10f83bb0ac77c2b0a9fa93f935261c8938225f70f6d8253afbe4aa6",
+      "task_digest": "5d581aee1ebd163e9764d74931153ffb53d58d9b82481eeac11fe9edd95f2a44",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-81-5d581aee1e/python-81__5HbzwY6/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-81-5d581aee1e/python-81__oUnskG4/result.json"
+        }
+      },
+      "title": "numerical_letter_grade",
+      "category": "sequence-logic",
+      "split": "held-out",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "humanevalfix/python-154",
+      "source": "humanevalfix",
+      "name": "python-154",
+      "upstream_name": "bigcode/python-154",
+      "upstream_content_hash": "2436a751878b595941b2be8d2efcbd97c91c4992148a130a052549416cc706b8",
+      "task_digest": "0a8964fd61ccd9c3e990065e030fa377229630f811cdc684ca9ba90479434c6a",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-154-0a8964fd61/python-154__cACUStK/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/humanevalfix-python-154-0a8964fd61/python-154__GGFUL8e/result.json"
+        }
+      },
+      "title": "cycpattern_check",
+      "category": "sequence-logic",
+      "split": "held-out",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-breadth_first_search",
+      "source": "quixbugs",
+      "name": "python-breadth_first_search",
+      "upstream_name": "quixbugs/python-breadth_first_search",
+      "upstream_content_hash": "76f1643b348c5ab57536edba553bb930bea1ad2198ed8bef58bb68e2ff034930",
+      "task_digest": "b5befff06a6fa23e29ec7df65bcec8bf9e7f52b4ebf3641076ef683af163e3a1",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-breadth_first_search-b5befff06a/python-breadth_first_search__LPPRWbN/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-breadth_first_search-b5befff06a/python-breadth_first_search__mhd5Qzo/result.json"
+        }
+      },
+      "title": "breadth_first_search",
+      "category": "graphs",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-kth",
+      "source": "quixbugs",
+      "name": "python-kth",
+      "upstream_name": "quixbugs/python-kth",
+      "upstream_content_hash": "4b70d4bec79f5cc90772d901d78624ac5fd31e3ee23830908e7b0ddf3c910f31",
+      "task_digest": "9c19a3b3d5d2d9f6ca23eca200546fe90a71047e3ae33836ab5b7295d5fc9ee1",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-kth-9c19a3b3d5/python-kth__36BxKNA/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-kth-9c19a3b3d5/python-kth__MoTXucq/result.json"
+        }
+      },
+      "title": "kth",
+      "category": "sorting-search",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-shunting_yard",
+      "source": "quixbugs",
+      "name": "python-shunting_yard",
+      "upstream_name": "quixbugs/python-shunting_yard",
+      "upstream_content_hash": "32ad7d9b0e7acf5573e9cc207b5a369a4439a7a47d49fd267b1d3607011295b4",
+      "task_digest": "2c60fba45281082c5ac53e2d5cc25ca4bc2918ad5b6108de5f96397b508644ce",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-shunting_yard-2c60fba452/python-shunting_yard__4hw92wS/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-shunting_yard-2c60fba452/python-shunting_yard__YrnAFbp/result.json"
+        }
+      },
+      "title": "shunting_yard",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-lis",
+      "source": "quixbugs",
+      "name": "python-lis",
+      "upstream_name": "quixbugs/python-lis",
+      "upstream_content_hash": "e0dd1f6befb2fb551cd68ec51bbe6ea8554e8c0d6602d3ff8449211e03884624",
+      "task_digest": "6323860897133d1251bd2987869d48e0cdfddf86ea2e7c58f5ba394d3c12e814",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-lis-6323860897/python-lis__5JeW7Aj/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-lis-6323860897/python-lis__75dJX8t/result.json"
+        }
+      },
+      "title": "lis",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-detect_cycle",
+      "source": "quixbugs",
+      "name": "python-detect_cycle",
+      "upstream_name": "quixbugs/python-detect_cycle",
+      "upstream_content_hash": "bd5d880e00fd1ad950595fcedf3945e566113a647442ee9d13162c96d74e7a79",
+      "task_digest": "e797ac2ab8cb6c8b9337463fa0f6594b5627be372eaaa7432d6334eaa30589bf",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-detect_cycle-e797ac2ab8/python-detect_cycle__fqSRiY2/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-detect_cycle-e797ac2ab8/python-detect_cycle__JSzTxpr/result.json"
+        }
+      },
+      "title": "detect_cycle",
+      "category": "graphs",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-longest_common_subsequence",
+      "source": "quixbugs",
+      "name": "python-longest_common_subsequence",
+      "upstream_name": "quixbugs/python-longest_common_subsequence",
+      "upstream_content_hash": "3d9a398a6c01f72df2a98cf661e307d9ed9896811256d8423ebda6921a446941",
+      "task_digest": "2f776cb6ab56145568c7419471a5deb0fa0efc7c8a5aff02e073496f866cb0fd",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-longest_common_subsequence-2f776cb6ab/python-longest_common_subsequenc__faqVivv/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-longest_common_subsequence-2f776cb6ab/python-longest_common_subsequenc__tFwUrKw/result.json"
+        }
+      },
+      "title": "longest_common_subsequence",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-hanoi",
+      "source": "quixbugs",
+      "name": "python-hanoi",
+      "upstream_name": "quixbugs/python-hanoi",
+      "upstream_content_hash": "578806df1db027b794e2b69d2b227023f60e728b7c251b116ef52c492989c3cc",
+      "task_digest": "a33057269ea6f3a94fc6e497cf59a58f3e10f4ab7c3fccb3efb7b51d54fcea93",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-hanoi-a33057269e/python-hanoi__BFvewgH/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-hanoi-a33057269e/python-hanoi__MSmdjhH/result.json"
+        }
+      },
+      "title": "hanoi",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-possible_change",
+      "source": "quixbugs",
+      "name": "python-possible_change",
+      "upstream_name": "quixbugs/python-possible_change",
+      "upstream_content_hash": "3a827675a06bc21855c31761da827694153464657d2f80a299f91d39b531535a",
+      "task_digest": "260495504d361a6b04cf72387e1d6cac2812a244813b264c465969a813ea79f0",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-possible_change-260495504d/python-possible_change__H89wuYH/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-possible_change-260495504d/python-possible_change__KCybHHs/result.json"
+        }
+      },
+      "title": "possible_change",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-powerset",
+      "source": "quixbugs",
+      "name": "python-powerset",
+      "upstream_name": "quixbugs/python-powerset",
+      "upstream_content_hash": "015739b2ba26c384fb4400296c71eddf62cb582454fee2b375a0eee23649a4e7",
+      "task_digest": "08c22869742308af34e59df3cf6357a836bc5e9b54699e86870bb46b70cf3fd1",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-powerset-08c2286974/python-powerset__N2jH9ia/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-powerset-08c2286974/python-powerset__nxM3ySE/result.json"
+        }
+      },
+      "title": "powerset",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-find_first_in_sorted",
+      "source": "quixbugs",
+      "name": "python-find_first_in_sorted",
+      "upstream_name": "quixbugs/python-find_first_in_sorted",
+      "upstream_content_hash": "f3c4780f9732e6099f995328798e1bf0c8d8cabeb001743721b6b9d9ddae9d8e",
+      "task_digest": "b146501ce4ff3648a49e2bef5ca47e4f9072336548074c5d1c1c4635dad7fa4f",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-find_first_in_sorted-b146501ce4/python-find_first_in_sorted__FtbYtXe/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-find_first_in_sorted-b146501ce4/python-find_first_in_sorted__gfhdxi3/result.json"
+        }
+      },
+      "title": "find_first_in_sorted",
+      "category": "sorting-search",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-sieve",
+      "source": "quixbugs",
+      "name": "python-sieve",
+      "upstream_name": "quixbugs/python-sieve",
+      "upstream_content_hash": "cc78610a7d4f791b04b2159615022a51bbcf08baa0df257fb87e31b95d17dc03",
+      "task_digest": "cff19254f356ab178330a72c9044ee20db702c1ca8443a57630d30b0ed8bd6be",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-sieve-cff19254f3/python-sieve__hy37uVS/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-sieve-cff19254f3/python-sieve__SpmMrWx/result.json"
+        }
+      },
+      "title": "sieve",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-gcd",
+      "source": "quixbugs",
+      "name": "python-gcd",
+      "upstream_name": "quixbugs/python-gcd",
+      "upstream_content_hash": "18e11de3a29060c975e37b9d09d9ee03188b495b00090f7707126f5e8b5b7fd5",
+      "task_digest": "af9c71f6d41825ebdf2a4e5559adac8e3a78c5a989b9e32262026f5f6a712c0b",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-gcd-af9c71f6d4/python-gcd__cPtYHjF/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-gcd-af9c71f6d4/python-gcd__HE3LTiz/result.json"
+        }
+      },
+      "title": "gcd",
+      "category": "numeric",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-bucketsort",
+      "source": "quixbugs",
+      "name": "python-bucketsort",
+      "upstream_name": "quixbugs/python-bucketsort",
+      "upstream_content_hash": "eaa856385080a1ac9a7d541b846dabbfe52d9eacc99b89c3d7837c43b01250a8",
+      "task_digest": "dfa54537debbdeb6b2cd5d33b1f17d9e64ff646dc72d62cc573e6b0770a7d5fd",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-bucketsort-dfa54537de/python-bucketsort__uSjxz2N/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-bucketsort-dfa54537de/python-bucketsort__xia9pUu/result.json"
+        }
+      },
+      "title": "bucketsort",
+      "category": "sorting-search",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-levenshtein",
+      "source": "quixbugs",
+      "name": "python-levenshtein",
+      "upstream_name": "quixbugs/python-levenshtein",
+      "upstream_content_hash": "8632fee3e2bb5afc479ade91bc847aa2e1e24f2df1d4dd69b3b687d94fedcb50",
+      "task_digest": "4e0e104b755af31af81a338ed11ee1c5ffa7f0c6a786e10e5cb90f71b9cb16ca",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-levenshtein-4e0e104b75/python-levenshtein__2P8VxDn/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-levenshtein-4e0e104b75/python-levenshtein__76JuX5y/result.json"
+        }
+      },
+      "title": "levenshtein",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-find_in_sorted",
+      "source": "quixbugs",
+      "name": "python-find_in_sorted",
+      "upstream_name": "quixbugs/python-find_in_sorted",
+      "upstream_content_hash": "e7778b57ba2186cd238958b14b063bc45af3774b65b8c9b63a9bc058f569c26f",
+      "task_digest": "1a064a29845f9bb88c7ab010e0c14d31f7ba40e147f32c137104a4b5ffce6166",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-find_in_sorted-1a064a2984/python-find_in_sorted__hxafinp/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-find_in_sorted-1a064a2984/python-find_in_sorted__TppZwke/result.json"
+        }
+      },
+      "title": "find_in_sorted",
+      "category": "sorting-search",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-depth_first_search",
+      "source": "quixbugs",
+      "name": "python-depth_first_search",
+      "upstream_name": "quixbugs/python-depth_first_search",
+      "upstream_content_hash": "94d6b8552c9b62c546f066ffd128bc12eeaf9df4af849885abac1722937252ba",
+      "task_digest": "c82e5656bfeb5162e577d6d1d2ceb96053066dbdf446b8e6c25b7ce9f31569b1",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-depth_first_search-c82e5656bf/python-depth_first_search__dNzSniz/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-depth_first_search-c82e5656bf/python-depth_first_search__LfipXmk/result.json"
+        }
+      },
+      "title": "depth_first_search",
+      "category": "graphs",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-max_sublist_sum",
+      "source": "quixbugs",
+      "name": "python-max_sublist_sum",
+      "upstream_name": "quixbugs/python-max_sublist_sum",
+      "upstream_content_hash": "58670532048b8cad8632200d78a85d666bc553873cb46cab562cbb730b0fa9ae",
+      "task_digest": "a2e015a3c5ea7d0cd68e1e8916fb72432b82533a82a8495aa489a8a96e2b45c5",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-max_sublist_sum-a2e015a3c5/python-max_sublist_sum__4wePxrv/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-max_sublist_sum-a2e015a3c5/python-max_sublist_sum__cWZrtNh/result.json"
+        }
+      },
+      "title": "max_sublist_sum",
+      "category": "numeric",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-kheapsort",
+      "source": "quixbugs",
+      "name": "python-kheapsort",
+      "upstream_name": "quixbugs/python-kheapsort",
+      "upstream_content_hash": "5986c9758fbd2fc83ba8b2a9ce65c61390b84155158e3cbc3e6869b2eb8057df",
+      "task_digest": "0abe131c8ea7cc1f3de71a29d4e7c27c37f67bff42ca337610d187bc0d42fdd1",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-kheapsort-0abe131c8e/python-kheapsort__kQZbosm/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-kheapsort-0abe131c8e/python-kheapsort__SJobmud/result.json"
+        }
+      },
+      "title": "kheapsort",
+      "category": "sorting-search",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-bitcount",
+      "source": "quixbugs",
+      "name": "python-bitcount",
+      "upstream_name": "quixbugs/python-bitcount",
+      "upstream_content_hash": "641d0ea3a9f312ca58c91d4ca70fe18ace29a78c5756199323d41428408bd481",
+      "task_digest": "ce443f63bd5deff35dc77ac9a5e474c688c2337860117c3db5d3cd9878794678",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-bitcount-ce443f63bd/python-bitcount__pVbTv5b/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-bitcount-ce443f63bd/python-bitcount__tg5SZmy/result.json"
+        }
+      },
+      "title": "bitcount",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-reverse_linked_list",
+      "source": "quixbugs",
+      "name": "python-reverse_linked_list",
+      "upstream_name": "quixbugs/python-reverse_linked_list",
+      "upstream_content_hash": "19402d45ac08ba7425077c0766d64815038bb3735c2d859d7e3ae2d20e484b74",
+      "task_digest": "3151d8dcc8acd9de83487d3fd1c7db4cbf5f0ea543a9a135f20548068a279291",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-reverse_linked_list-3151d8dcc8/python-reverse_linked_list__bWG8Wki/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-reverse_linked_list-3151d8dcc8/python-reverse_linked_list__kv8fsxi/result.json"
+        }
+      },
+      "title": "reverse_linked_list",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-flatten",
+      "source": "quixbugs",
+      "name": "python-flatten",
+      "upstream_name": "quixbugs/python-flatten",
+      "upstream_content_hash": "0320491c485a9e691526fd82a5d7ad9b5a2d86c9ab0ce5a439634944f6ae0f90",
+      "task_digest": "222e8af7f6fee573bf0322decb04f718bc9b00708e76429b0372186cc15bec1c",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-flatten-222e8af7f6/python-flatten__7ieVR3t/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-flatten-222e8af7f6/python-flatten__wZ8Epdg/result.json"
+        }
+      },
+      "title": "flatten",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-rpn_eval",
+      "source": "quixbugs",
+      "name": "python-rpn_eval",
+      "upstream_name": "quixbugs/python-rpn_eval",
+      "upstream_content_hash": "bb28c06e8aab83b8051989ca3e520b67b4e56ce955d8a3d75361935347a98fab",
+      "task_digest": "d77198be0b6a7396ebd5ef0f20eafd785e07f2671353baa77a207446db76690f",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-rpn_eval-d77198be0b/python-rpn_eval__c7aSjms/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-rpn_eval-d77198be0b/python-rpn_eval__MzrZZna/result.json"
+        }
+      },
+      "title": "rpn_eval",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-shortest_path_lengths",
+      "source": "quixbugs",
+      "name": "python-shortest_path_lengths",
+      "upstream_name": "quixbugs/python-shortest_path_lengths",
+      "upstream_content_hash": "243958e7df29f119e1b526eca8abac4bc679fa39588e44c189e3bbc7c0957bed",
+      "task_digest": "11cec9e3569f9a0d3a3c48fe05b37fabc8fa2e9fca4f1f024753e7414bcd6bb2",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-shortest_path_lengths-11cec9e356/python-shortest_path_lengths__FKJNHYA/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-shortest_path_lengths-11cec9e356/python-shortest_path_lengths__voF8toe/result.json"
+        }
+      },
+      "title": "shortest_path_lengths",
+      "category": "graphs",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-subsequences",
+      "source": "quixbugs",
+      "name": "python-subsequences",
+      "upstream_name": "quixbugs/python-subsequences",
+      "upstream_content_hash": "c466f1f0614be19d466f1ccbdf27e4962b116a8d51775890ebf1a72c7e0107b7",
+      "task_digest": "a6f100b3836d539e837aa8dd921a430d28436757a619f9ae79a501a156d230d2",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-subsequences-a6f100b383/python-subsequences__4mx4XEM/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-subsequences-a6f100b383/python-subsequences__Z3Fnw4f/result.json"
+        }
+      },
+      "title": "subsequences",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-knapsack",
+      "source": "quixbugs",
+      "name": "python-knapsack",
+      "upstream_name": "quixbugs/python-knapsack",
+      "upstream_content_hash": "368dbb62b8d7652b4249d1306cec6af1103d35d5d91307c533dce8336f2db5b4",
+      "task_digest": "14a5ba8398dccdc60b9ded9a63de0a2fd791b7d16b775a62a7d96520747fa59c",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-knapsack-14a5ba8398/python-knapsack__PD8cCww/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-knapsack-14a5ba8398/python-knapsack__Qsmdvgo/result.json"
+        }
+      },
+      "title": "knapsack",
+      "category": "sequence-logic",
+      "split": "development",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-is_valid_parenthesization",
+      "source": "quixbugs",
+      "name": "python-is_valid_parenthesization",
+      "upstream_name": "quixbugs/python-is_valid_parenthesization",
+      "upstream_content_hash": "a395c1c38f2f15f4042a1eed71ab45d599bb2f9c839f24b9579f2f83b0f6af86",
+      "task_digest": "0b6613e51ca9d4f3c7164600e9567d0febaf1a681c0b4c25d42c9a9c97cb5bae",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-is_valid_parenthesization-0b6613e51c/python-is_valid_parenthesization__5CHmudB/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-is_valid_parenthesization-0b6613e51c/python-is_valid_parenthesization__aqkfuNx/result.json"
+        }
+      },
+      "title": "is_valid_parenthesization",
+      "category": "strings",
+      "split": "held-out",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-to_base",
+      "source": "quixbugs",
+      "name": "python-to_base",
+      "upstream_name": "quixbugs/python-to_base",
+      "upstream_content_hash": "31b802512ddcbc2a7b25d3731ceda8577b98994536f26ce4cf4b8ac0b44dfa94",
+      "task_digest": "c611d50500096844ec9bce90ca8bf48b2a65726dda5594fb15505f01195e48fe",
+      "validation": {
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-to_base-c611d50500/python-to_base__KAvR6Aj/result.json"
+        },
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-to_base-c611d50500/python-to_base__NGSLPyH/result.json"
+        }
+      },
+      "title": "to_base",
+      "category": "numeric",
+      "split": "held-out",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-get_factors",
+      "source": "quixbugs",
+      "name": "python-get_factors",
+      "upstream_name": "quixbugs/python-get_factors",
+      "upstream_content_hash": "29230db5a8fdf3c61a8ca1ca30b74d034225ab2f683c0bc89f46a06c21758dc7",
+      "task_digest": "e19992434501d401d23db6ccddf8e7bb097fc196999da933cb6131ae6ffd0fc8",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-get_factors-e199924345/python-get_factors__3YSjmWj/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-get_factors-e199924345/python-get_factors__eXwnJwu/result.json"
+        }
+      },
+      "title": "get_factors",
+      "category": "numeric",
+      "split": "held-out",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-next_palindrome",
+      "source": "quixbugs",
+      "name": "python-next_palindrome",
+      "upstream_name": "quixbugs/python-next_palindrome",
+      "upstream_content_hash": "464849c5f4be1172c6875e301fb2c5eae4aae0d257b57cf7fc078e7e60ddc9ca",
+      "task_digest": "a84160ab437203e6b264e45d9fe2d27d709b7c8b2ace32a52e2825f56eef27fb",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-next_palindrome-a84160ab43/python-next_palindrome__goAEGim/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-next_palindrome-a84160ab43/python-next_palindrome__ZyKS5mz/result.json"
+        }
+      },
+      "title": "next_palindrome",
+      "category": "strings",
+      "split": "held-out",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    },
+    {
+      "id": "quixbugs/python-mergesort",
+      "source": "quixbugs",
+      "name": "python-mergesort",
+      "upstream_name": "quixbugs/python-mergesort",
+      "upstream_content_hash": "9a3624d6ac0c619e135cc25001ad69ee731d385cf7d274b2a6631cb633ff3521",
+      "task_digest": "83e39df424892dcf5006fe852f26306cfce38b5a158814ccd17734c0f09af1a2",
+      "validation": {
+        "oracle": {
+          "reward": 1.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-mergesort-83e39df424/python-mergesort__AqiFmpz/result.json"
+        },
+        "nop": {
+          "reward": 0.0,
+          "valid": true,
+          "exception": null,
+          "result": "evals/.cache/zuse-v1/validation/quixbugs-python-mergesort-83e39df424/python-mergesort__jxhkWYy/result.json"
+        }
+      },
+      "title": "mergesort",
+      "category": "sorting-search",
+      "split": "held-out",
+      "selection_reason": "Deterministic seeded order; reference passes and untouched/no-op fails; selected before any Zuse model run."
+    }
+  ],
+  "excluded": []
+}
