@@ -210,3 +210,15 @@ test(
     }
   },
 );
+
+test("provider authentication failures explain how to resume without exposing credentials", { timeout: 15000 }, async () => {
+  const h = await fixture((res) => {
+    res.writeHead(401, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: { message: "Incorrect API key test-upstream-secret" } }));
+  });
+  try {
+    assert.equal(await h.run(), "failed");
+    assert.match(JSON.stringify(h.events.at(-1)), /Update ZUSE_API_KEY/);
+    assert.ok(!JSON.stringify(h.events).includes("test-upstream-secret"));
+  } finally { await h.close(); }
+});

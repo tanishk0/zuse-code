@@ -10,6 +10,7 @@ export function modelGateway(budgets: Budgets, config: AgentConfig, run: string,
   return (requested, context, options) => lazyStream(requested, async () => {
     let reservation: string | undefined;
     let request: ReturnType<typeof modelRequest> | undefined;
+    let setupError: string | undefined;
     try {
       if (requested.id !== config.model || requested.baseUrl !== config.baseUrl || requested.api !== "openai-completions")
         throw new HttpError(403, "Selected model is not enabled by this deployment.");
@@ -30,8 +31,10 @@ export function modelGateway(budgets: Budgets, config: AgentConfig, run: string,
           const body = payload as { messages: unknown[]; tools?: unknown[] };
           // UTF-8 bytes overestimate text tokens; add explicit headroom for chat/template framing.
           const bound = Buffer.byteLength(JSON.stringify(payload)) + 4096 + 32 * (body.messages.length + (body.tools?.length ?? 0));
-          if (bound + config.maxTokens > config.contextWindow)
-            throw new Error("Context exceeds the conservative gateway input bound; reduce the instruction/context or increase the configured context window and allowance.");
+          if (bound + config.maxTokens > config.contextWindow) {
+            setupError = "The saved conversation or instruction exceeds this model's input budget. Files and history are preserved; choose a model with a larger context window or shorten the instruction and continue in the same session.";
+            throw new Error(setupError);
+          }
         },
         fetch: async (...args) => { sent = true; return transport.fetch(...args); },
       });
@@ -56,13 +59,20 @@ export function modelGateway(budgets: Budgets, config: AgentConfig, run: string,
               const reported = event.type === "done" && message.usage.totalTokens > 0 ? message.usage.totalTokens : undefined;
               await budgets.settle(id, sent ? reported : 0);
               settled = true;
-              if (event.type === "error") message.errorMessage = leaseLost
+              if (event.type === "error") {
+                const providerError = message.errorMessage ?? "";
+                message.errorMessage = leaseLost
                 ? "Model reservation lease lost; execution stopped without replaying tools. Saved work remains available."
                 : transport.timeout
                 ? "Model request timed out: no stream data arrived within the inactivity limit. Saved work remains available; send a follow-up to continue."
-                : sent
-                ? "Model request failed or was interrupted; uncertain usage remains reserved."
-                : "Model context or request setup exceeded gateway constraints; no upstream request was sent.";
+                : !sent
+                ? setupError ?? "Model request setup failed before contacting the provider. Check the current model configuration; files and history are preserved."
+                : /\b401\b|unauthorized|invalid.*api.?key|incorrect.*api.?key/i.test(providerError)
+                ? "The provider rejected the API key. Update ZUSE_API_KEY and continue in this session; files and history are preserved. Uncertain usage remains reserved."
+                : /\b404\b|model.*(not found|does not exist|not available)/i.test(providerError)
+                ? "The configured model or endpoint is unavailable. Update ZUSE_MODEL and ZUSE_BASE_URL and continue in this session; files and history are preserved."
+                : "Model request failed or was interrupted; uncertain usage remains reserved. Files and history are preserved; check the provider configuration and send a follow-up.";
+              }
             }
             yield event;
           }
