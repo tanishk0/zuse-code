@@ -32,10 +32,10 @@ test("Pi tools act on independent Docker copies with resource and credential bou
     assert.equal(info.Config.User, "1000:1000");
     assert.equal(info.HostConfig.ReadonlyRootfs, true);
     assert.equal(info.HostConfig.NetworkMode, "none");
-    assert.equal(info.HostConfig.Memory, 512 * 1024 * 1024);
-    assert.equal(info.HostConfig.MemorySwap, 512 * 1024 * 1024);
-    assert.equal(info.HostConfig.NanoCpus, 1e9);
-    assert.equal(info.HostConfig.PidsLimit, 128);
+    assert.equal(info.HostConfig.Memory, 3 * 1024 * 1024 * 1024);
+    assert.equal(info.HostConfig.MemorySwap, 3 * 1024 * 1024 * 1024);
+    assert.equal(info.HostConfig.NanoCpus, 2e9);
+    assert.equal(info.HostConfig.PidsLimit, 256);
     assert.deepEqual(info.HostConfig.CapDrop, ["ALL"]);
     assert.ok(!info.Config.Env.some((value: string) => /API_KEY|TOKEN/.test(value)));
     assert.ok(!info.Mounts.some((mount: { Type: string }) => mount.Type === "bind"));
@@ -55,7 +55,7 @@ test("Pi tools act on independent Docker copies with resource and credential bou
     assert.match(text(await first.execute("bash", { command: "test ! -f .env && test ! -S /var/run/docker.sock && test -z \"$ZUSE_API_KEY\" && echo isolated" })), /isolated/);
     assert.match(text(await first.execute("bash", { command: "touch /opt/host-write" })), /Read-only file system|Permission denied/);
     assert.match(text(await first.execute("bash", {
-      command: "dd if=/dev/zero of=/workspace/limit.bin bs=1M count=270 status=none; code=$?; rm -f /workspace/limit.bin; exit $code",
+      command: "dd if=/dev/zero of=/workspace/limit.bin bs=1M count=530 status=none; code=$?; rm -f /workspace/limit.bin; exit $code",
     })), /No space left on device/);
     const names = sandboxes.map((sandbox) => sandbox.name);
     await Promise.all(sandboxes.map((sandbox) => sandbox.dispose()));
@@ -65,6 +65,20 @@ test("Pi tools act on independent Docker copies with resource and credential bou
     await Promise.all(sandboxes.map((sandbox) => sandbox.dispose()));
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("uncached npm installs fail promptly in the offline sandbox even behind tail", { timeout: 30000 }, async () => {
+  const directory = await fixture();
+  const sandbox = await DockerSandbox.create(directory);
+  try {
+    const started = Date.now();
+    const result = await sandbox.execute("bash", { command: "npm install zuse-uncached-test-dependency --ignore-scripts --package-lock=false 2>&1 | tail -20" });
+    assert.ok(Date.now() - started < 10000, "offline npm should not spend minutes retrying the registry");
+    assert.match(text(result), /ENOTCACHED/);
+    assert.match(text(result), /installDependencies tool/);
+    assert.equal(result.isError, true, "a pipeline must not turn the dependency blocker into tool success");
+    assert.match(text(await sandbox.execute("read", { path: "sum.mjs" })), /a - b/);
+  } finally { await sandbox.dispose(); await rm(directory, { recursive: true, force: true }); }
 });
 
 test("cancellation and tool deadlines kill commands and leave the workspace usable", { timeout: 60000 }, async () => {
