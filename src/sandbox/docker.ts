@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import { lstat, readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import type { DependencyOptions } from "./dependency-policy.js";
 import {
   createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition,
   createBashToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition,
@@ -10,14 +12,14 @@ import {
 import { dockerCommand } from "./process.js";
 import { transferArchive } from "./archive.js";
 
-export const SANDBOX_IMAGE = "zuse-tools:pi-1.8.0";
+export const SANDBOX_IMAGE = "zuse-tools:pi-1.8.0-deps1";
 const tools = [createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition,
   createBashToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition];
 type ToolResult = Awaited<ReturnType<ToolDefinition["execute"]>>;
 type ToolUpdate = Parameters<ToolDefinition["execute"]>[3];
 
 interface ImportFile { path: string; data: string; executable: boolean }
-const excluded = new Set([".git", "node_modules", ".zuse", ".ssh", ".aws", ".codex", ".agents"]);
+const excluded = new Set([".git", "node_modules", ".next", ".zuse", ".ssh", ".aws", ".codex", ".agents"]);
 async function importFiles(directory: string): Promise<ImportFile[]> {
   const root = resolve(directory);
   if (!(await lstat(root)).isDirectory()) throw new Error("Import workspace must be a real directory.");
@@ -54,25 +56,34 @@ export class DockerSandbox {
     this.name = sessionId ? `zuse-session-${sessionId}${executionToken ? `-${executionToken}` : ""}` : `zuse-${randomUUID()}`;
   }
 
-  static async create(workspace: string | undefined, options: { toolTimeoutMs?: number; sessionId?: string; archive?: string; executionToken?: string; empty?: boolean; githubImporter?: boolean; ephemeral?: boolean } = {}) {
+  static async create(workspace: string | undefined, options: { toolTimeoutMs?: number; sessionId?: string; archive?: string; executionToken?: string; empty?: boolean; githubImporter?: boolean; dependencyInstaller?: boolean; ephemeral?: boolean } = {}) {
     if (!workspace && !options.archive && !options.empty) throw new Error("A workspace or checkpoint archive is required.");
     if (options.githubImporter && (!options.empty || workspace || options.archive || options.sessionId || options.executionToken)) throw new Error("GitHub importers must be empty disposable containers.");
+    if (options.dependencyInstaller && (!options.empty || workspace || options.archive || options.sessionId || options.executionToken || options.githubImporter || options.ephemeral)) throw new Error("Dependency installers must be empty disposable containers.");
+    const provisioning = options.githubImporter || options.dependencyInstaller;
+    const coding = !provisioning && !options.ephemeral;
     const files = workspace ? await importFiles(workspace) : [];
     const timeout = options.toolTimeoutMs ?? 0;
     if (!Number.isSafeInteger(timeout) || timeout < 0 || timeout > 120000) throw new Error("Tool timeout must be 0–120000 ms (zero disables it).");
     const sandbox = new DockerSandbox(timeout, options.sessionId, options.executionToken);
     try {
       await dockerCommand(["run", "-d", "--name", sandbox.name, "--label", "zuse.managed=phase2",
-        ...(options.githubImporter || options.ephemeral ? ["--rm", "--label", `zuse.role=${options.githubImporter ? "github-import" : "review"}`] : []),
+        ...(provisioning || options.ephemeral ? ["--rm", "--label", `zuse.role=${options.dependencyInstaller ? "dependencies" : options.githubImporter ? "github-import" : "review"}`] : []),
         ...(options.sessionId ? ["--label", `zuse.session=${options.sessionId}`] : []),
         ...(options.executionToken ? ["--label", `zuse.execution=${options.executionToken}`] : []),
         "--pull=never", "--user", "1000:1000", "--read-only", "--cap-drop=ALL",
-        "--security-opt=no-new-privileges", options.githubImporter ? "--network=bridge" : "--network=none", "--cpus=1",
-        "--memory=512m", "--memory-swap=512m", "--pids-limit=128",
+        "--security-opt=no-new-privileges", provisioning ? "--network=bridge" : "--network=none", `--cpus=${coding ? 2 : 1}`,
+        // Network-disabled npm otherwise spends minutes retrying registry requests,
+        // especially when a pipeline hides output until the install finishes.
+        "--env", "NPM_CONFIG_OFFLINE=true", "--env", "NPM_CONFIG_FETCH_RETRIES=0", "--env", "NPM_CONFIG_FETCH_TIMEOUT=5000",
+        `--memory=${options.dependencyInstaller ? "4g" : coding ? "3g" : "512m"}`, `--memory-swap=${options.dependencyInstaller ? "4g" : coding ? "3g" : "512m"}`, "--pids-limit=256",
+        "--env", `NODE_OPTIONS=--max-old-space-size=${coding ? 2048 : options.dependencyInstaller ? 768 : 256}`,
+        "--env", "NEXT_TELEMETRY_DISABLED=1", "--env", "CI=true", "--env", "npm_config_nodedir=/usr/local",
         "--ulimit", "core=0",
-        "--tmpfs", "/workspace:rw,exec,nosuid,nodev,size=256m,uid=1000,gid=1000,mode=0700",
-        "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m,mode=1777", SANDBOX_IMAGE,
-        ...(options.githubImporter || options.ephemeral ? ["sleep", "180"] : [])]);
+        "--tmpfs", `/workspace:rw,exec,nosuid,nodev,size=${options.dependencyInstaller ? "2g" : coding ? "512m" : "256m"},uid=1000,gid=1000,mode=0700`,
+        ...(coding ? ["--mount", "type=volume,destination=/workspace/node_modules", "--mount", "type=volume,destination=/workspace/.next"] : []),
+        "--tmpfs", `/tmp:rw,nosuid,nodev,size=${options.dependencyInstaller ? "1g" : "64m"},mode=1777`, SANDBOX_IMAGE,
+        ...(provisioning || options.ephemeral ? ["sleep", options.dependencyInstaller ? "900" : "180"] : [])]);
       if (options.archive) await transferArchive(sandbox.name, options.archive, "restore");
       else await sandbox.request({ operation: "seed", files });
       return sandbox;
@@ -110,6 +121,15 @@ export class DockerSandbox {
       try { await this.killTools(); }
       catch (error) { this.poisoned = true; throw error; }
       finally { this.active = false; }
+    }
+  }
+
+  async healthy() {
+    if (this.closed || this.poisoned) return false;
+    try { return (await dockerCommand(["inspect", "--format", "{{.State.Running}}", this.name])).trim() === "true"; }
+    catch (error) {
+      if (error instanceof Error && /no such (object|container)/i.test(error.message)) return false;
+      throw error;
     }
   }
 
@@ -161,6 +181,10 @@ export class DockerSandbox {
       });
       if (stopReason) throw new Error(stopReason);
       if (pending.trim() || !result) throw new Error(remoteError ?? "Sandbox returned no complete result.");
+      if ("name" in payload && payload.name === "bash" && result.content.some((part) => part.type === "text" && /ENOTCACHED/.test(part.text))) {
+        result.content.push({ type: "text", text: "Sandbox capability: shell networking is disabled and this dependency is not cached. Use the installDependencies tool to download public npm dependencies, then run build/test commands here. Do not repeat offline npm installs or delete lockfiles to repair registry access." });
+        return { ...result, isError: true };
+      }
       return result;
     } catch (error) {
       throw new Error(stopReason ?? remoteError ?? (error instanceof Error ? error.message : "Sandbox execution failed."));
@@ -180,18 +204,48 @@ export class DockerSandbox {
   }
 
   execute(name: string, args: unknown, signal?: AbortSignal, onUpdate?: ToolUpdate) {
+    if (name === "installDependencies") return this.installDependencies(args, signal, onUpdate);
     if (!this.toolDefinitions().some((tool) => tool.name === name)) throw new Error("Unknown sandbox tool.");
     return this.request({ id: randomUUID(), name, args }, signal, onUpdate);
   }
 
   toolDefinitions(): ToolDefinition[] {
-    return tools.map((factory): ToolDefinition => {
+    return [...tools.map((factory): ToolDefinition => {
       const definition = factory("/workspace");
       return { name: definition.name, label: definition.label, description: definition.description,
         parameters: definition.parameters, promptSnippet: definition.promptSnippet,
         promptGuidelines: definition.promptGuidelines, executionMode: "sequential",
         execute: (id, args, signal, onUpdate) => this.request({ id, name: definition.name, args }, signal, onUpdate) };
-    });
+    }), { name: "installDependencies", label: "Install npm dependencies",
+      description: "Install a root npm project's public registry dependencies in an isolated provisioner, then run lifecycle rebuild scripts offline. Use this before builds/tests when dependencies are absent. Source files and provider credentials never enter the downloader. Node_modules and Next build caches are disposable and excluded from checkpoints; call this again after resuming. Private registries, Git/URL/file dependencies and workspaces are unsupported.",
+      promptSnippet: "Provision npm dependencies for builds/tests without giving shell tools internet access.", executionMode: "sequential" as const,
+      parameters: Type.Object({ updateLockfile: Type.Optional(Type.Boolean({ description: "Use npm install to create/update the lockfile after editing package.json; otherwise npm ci uses the existing lockfile." })),
+        legacyPeerDeps: Type.Optional(Type.Boolean({ description: "Use only if this project requires npm's legacy peer dependency resolution." })) }, { additionalProperties: false }),
+      execute: (_id: string, args: unknown, signal?: AbortSignal, onUpdate?: ToolUpdate) => this.installDependencies(args, signal, onUpdate),
+    }];
+  }
+
+  private async installDependencies(args: unknown, signal?: AbortSignal, onUpdate?: ToolUpdate): Promise<ToolResult> {
+    if (!args || typeof args !== "object" || Array.isArray(args) || Object.entries(args).some(([key, value]) => !["updateLockfile", "legacyPeerDeps"].includes(key) || typeof value !== "boolean")) throw new Error("Invalid dependency installer options.");
+    if (this.closed || this.poisoned || this.active) throw new Error("Sandbox must be healthy and idle before installing dependencies.");
+    signal?.throwIfAborted();
+    this.active = true;
+    let log = "";
+    const progress = (text: string) => { log = (log + text + "\n").slice(-12000); onUpdate?.({ content: [{ type: "text", text: log }], details: {} }); };
+    try {
+      const { provisionNpm } = await import("./dependencies.js");
+      await provisionNpm(this.name, args as DependencyOptions, signal, progress);
+    } catch (error) {
+      return { content: [{ type: "text", text: `Dependency installation failed. Source files and existing lockfile are preserved unless handoff completed. ${error instanceof Error ? error.message : "Provisioning unavailable."}` }], details: {}, isError: true };
+    } finally {
+      // A cancelled transfer must not leave an untracked tar/exec process in the target.
+      try { await this.killTools(); }
+      catch (error) { this.poisoned = true; throw error; }
+      finally { this.active = false; }
+    }
+    progress("Running npm rebuild with networking disabled.");
+    const rebuilt = await this.request({ id: randomUUID(), name: "bash", args: { command: "npm rebuild --offline --ignore-scripts=false --no-audit --no-fund", timeout: 300 } }, signal, onUpdate);
+    return { ...rebuilt, content: [{ type: "text", text: "Public npm dependencies installed. Lifecycle rebuild ran in the offline coding sandbox. Dependencies must be re-provisioned after a fresh sandbox restore." }, ...rebuilt.content] };
   }
 
   async dispose() {

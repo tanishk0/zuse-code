@@ -62,6 +62,7 @@ export async function createMinimalAgent(config: AgentConfig, workspace: string,
   const model = modelRuntime.getModel("zuse", config.model);
   if (!model) throw new Error("Could not configure the selected model.");
   const toolNames = ["read", "write", "edit", "bash", "grep", "find", "ls"];
+  if (remote?.tools.some((tool) => tool.name === "installDependencies")) toolNames.push("installDependencies");
   const extraTools = extras.tools ?? [];
   if (extraTools.some((tool) => !["webSearch", "webFetch", "askUser"].includes(tool.name)) || new Set(extraTools.map((tool) => tool.name)).size !== extraTools.length)
     throw new Error("Additional agent tools must come from the explicit trusted tool allowlist.");
