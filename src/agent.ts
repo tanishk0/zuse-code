@@ -8,9 +8,10 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { AgentConfig } from "./config.js";
 import { mapPiEvent, redact, type AgentEvent, type RunStatus } from "./events.js";
+import { RepeatedToolGuard } from "./tools/repetition.js";
 
 // Explicit loader avoids discovering global/project extensions, packages and commands.
-export const AGENT_PROMPT_VERSION = "zuse-core-v2";
+export const AGENT_PROMPT_VERSION = "zuse-core-v4";
 
 function emptyResources(toolWorkspace?: string, environmentDescription?: string): ResourceLoader {
   return {
@@ -22,7 +23,7 @@ function emptyResources(toolWorkspace?: string, environmentDescription?: string)
     getSystemPrompt: () => undefined,
     getSystemPromptSource: () => undefined,
     getAppendSystemPrompt: () => [
-      (toolWorkspace ? environmentDescription ?? `File and shell tools execute in a Linux Docker sandbox at ${toolWorkspace}; use these paths, not host paths. Web tools, when available, use a separate trusted network service; the sandbox has no internet access. ` : "") +
+      (toolWorkspace ? environmentDescription ?? `File and shell tools execute in a Linux Docker sandbox at ${toolWorkspace}; use these paths, not host paths. The shell has no internet access. Use installDependencies to provision public npm packages before running builds/tests, and again after restoring a sandbox: node_modules and .next caches are not checkpointed. It downloads packages without scripts or source code, then runs rebuild scripts offline. If package.json changed, use updateLockfile:true; use legacyPeerDeps:true only when required by this project. Do not retry offline npm installs or delete lockfiles to fix registry access. Private registries, URL/Git/file dependencies and npm workspaces are currently unsupported; report those blockers clearly. Build-time font/browser downloads also remain offline: use local/vendored assets (such as packaged fonts) or report the specific requirement instead of repeatedly reinstalling dependencies. Web tools use a separate trusted network service. ` : "") +
       "You are Zuse Code. Work in the provided workspace. Inspect before editing, " +
       "prefer focused checks against the actual code over repeated toy experiments. " +
       "Once the evidence identifies a cause, implement a minimal fix and test it; avoid repeating equivalent diagnostics or searching unavailable history. " +
@@ -99,6 +100,9 @@ export async function createMinimalAgent(config: AgentConfig, workspace: string,
       active = true;
       let stopped: "cancelled" | "timed_out" | undefined;
       let error: string | undefined;
+      let repetitionError: string | undefined;
+      const repetitions = new RepeatedToolGuard();
+      const calls = new Map<string, { name: string; args: unknown }>();
       const emit = (event: AgentEvent) => {
         // Redact the configured key from all externally visible event strings.
         onEvent(JSON.parse(JSON.stringify(event, (_key, value: unknown) =>
@@ -110,6 +114,18 @@ export async function createMinimalAgent(config: AgentConfig, workspace: string,
       };
       const onAbort = () => stop("cancelled");
       const unsubscribe = session.subscribe((event) => {
+        if (event.type === "tool_execution_start") calls.set(event.toolCallId, { name: event.toolName, args: event.args });
+        if (event.type === "tool_execution_end") {
+          const call = calls.get(event.toolCallId); calls.delete(event.toolCallId);
+          const repeated = call && repetitions.observe(call.name, call.args, event.result, event.isError);
+          if (repeated) {
+            repetitionError = repeated === "offline-install"
+              ? "Stopped a tool loop: repeated dependency installation attempts require registry access, but this sandbox is offline. Preserve files and lockfiles; continue code work or report dependency-dependent verification as blocked."
+              : `Stopped a tool loop: ${call!.name} failed with the same result for the same arguments three times in a row. Saved work remains available. Check the blocker or change the approach before continuing.`;
+            // The tool has finished; persist its result and stop before another provider call.
+            session.agent.abort();
+          }
+        }
         if (event.type === "message_end" && event.message.role === "assistant" &&
             (event.message.stopReason === "error" ||
               (event.message.stopReason === "aborted" && !stopped && !extras.shouldPause?.()))) {
@@ -133,6 +149,7 @@ export async function createMinimalAgent(config: AgentConfig, workspace: string,
         unsubscribe();
         active = false;
       }
+      error = repetitionError ?? error;
       const status = stopped ?? (error ? "failed" : extras.shouldPause?.() ? "waiting_for_user" : "completed");
       emit({ type: "run.finished", status, ...(error && stopped !== "cancelled" ? { error } : {}) });
       return status;

@@ -110,6 +110,53 @@ test("provider errors become failed runs and redact the key", { timeout: 15000 }
   } finally { await h.close(); }
 });
 
+test("a repeated tool loop stops before another provider call and follow-ups can still continue", { timeout: 15000 }, async () => {
+  let requests = 0;
+  const h = await harness((_body, response) => {
+    if (++requests <= 3) callTool(response, "bash", { command: "printf identical-error; exit 1" });
+    else respond(response, "Changed approach and continued.");
+  });
+  const events: AgentEvent[] = [];
+  try {
+    assert.equal(await h.agent.prompt("Inspect the fixture.", (event) => events.push(event)), "failed");
+    assert.equal(requests, 3, "the loop must not consume a fourth model request");
+    assert.match(JSON.stringify(events.at(-1)), /Stopped a tool loop/);
+    assert.equal(await h.agent.prompt("Use a different approach.", () => {}), "completed");
+    assert.equal(requests, 4);
+  } finally { await h.close(); }
+});
+
+test("successful repeated reads do not stop a legitimate task", { timeout: 15000 }, async () => {
+  let requests = 0;
+  const h = await harness((_body, response) => {
+    if (++requests <= 6) callTool(response, "read", { path: "sum.mjs" });
+    else respond(response, "Finished the requested inspections.");
+  });
+  const events: AgentEvent[] = [];
+  try {
+    assert.equal(await h.agent.prompt("Inspect the same file several times.", (event) => events.push(event)), "completed");
+    assert.equal(requests, 7);
+    const completed = events.filter((event) => event.type === "tool.completed");
+    assert.equal(completed.length, 6);
+    assert.ok(completed.every((event) => !event.isError));
+  } finally { await h.close(); }
+});
+
+test("changing install flags cannot bypass the offline dependency loop guard", { timeout: 15000 }, async () => {
+  let requests = 0;
+  const h = await harness((_body, response) => {
+    requests++;
+    if (requests % 2 === 0) callTool(response, "read", { path: "sum.mjs" });
+    else callTool(response, "bash", { command: `printf 'ENOTCACHED\\nSandbox capability: networking is disabled.\\nattempt ${requests}\\n'; exit 1` });
+  });
+  const events: AgentEvent[] = [];
+  try {
+    assert.equal(await h.agent.prompt("Finish the dependency-dependent task.", (event) => events.push(event)), "failed");
+    assert.equal(requests, 5, "successful inspections must not mask repeated offline installation failures");
+    assert.match(JSON.stringify(events.at(-1)), /dependency installation attempts require registry access/);
+  } finally { await h.close(); }
+});
+
 test("cancellation interrupts an active request and rejects overlapping instructions", { timeout: 15000 }, async () => {
   let started!: () => void;
   const requestStarted = new Promise<void>((accept) => { started = accept; });
