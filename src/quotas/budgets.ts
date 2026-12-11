@@ -12,6 +12,9 @@ export async function lockQuota(client: PoolClient) {
   await client.query("SELECT pg_advisory_xact_lock($1)", [QUOTA_LOCK]);
 }
 export async function tokenUsage(client: Pool | PoolClient, owner: string) {
+  // Admission reads usage before reserve() can run. Settle expired crash reservations
+  // here too, otherwise an old outstanding charge can block resuming forever after UTC resets.
+  await client.query("UPDATE model_requests SET finished_at=clock_timestamp(),accounting='conservative' WHERE finished_at IS NULL AND expires_at<clock_timestamp()");
   return (await client.query(`SELECT
     COALESCE(sum(charged_tokens) FILTER (WHERE created_at>=date_trunc('hour',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' OR finished_at IS NULL),0)::float8 AS hourly,
     COALESCE(sum(charged_tokens) FILTER (WHERE created_at>=date_trunc('week',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' OR finished_at IS NULL),0)::float8 AS weekly

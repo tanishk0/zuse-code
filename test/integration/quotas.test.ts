@@ -73,9 +73,11 @@ test("budgets remain atomic across clients, durable across restarts and enforced
     const old = await budgets.reserve(run, fence, "test", 1000);
     assert.equal(await budgets.renew(old, run, randomUUID()), false, "A stale worker cannot renew a model reservation.");
     assert.equal(await budgets.renew(old, run, fence), true, "Active streams retain their provider slot through renewable leases.");
-    await pool.query("UPDATE model_requests SET created_at=now()-interval '8 days',expires_at=now()-interval '1 second' WHERE id=$1", [old]);
+    await pool.query("UPDATE model_requests SET created_at=now()-interval '8 days' WHERE id=$1", [old]);
+    assert.equal((await budgets.usage(owner)).tokens.hourly, 1000, "a live reservation still counts across resets");
+    await pool.query("UPDATE model_requests SET expires_at=now()-interval '1 second' WHERE id=$1", [old]);
     assert.equal(await budgets.renew(old, run, fence), false, "Expired reservations cannot be resurrected.");
-    assert.equal((await budgets.usage(owner)).tokens.hourly, 1000);
+    assert.equal((await budgets.usage(owner)).tokens.hourly, 0, "an expired old reservation must not block admission forever");
     await budgets.reserve(run, fence, "test", 1000);
     assert.equal((await pool.query("SELECT accounting,charged_tokens FROM model_requests WHERE id=$1", [old])).rows[0].accounting, "conservative");
     await budgets.settle(old, 1);
