@@ -28,6 +28,7 @@ async function main() {
     if (stopping) return; stopping = true;
     try { await app.close(); } finally {
       await transport.close(); objects.close(); await pool.end();
+      if (process.connected) process.disconnect();
     }
   };
   try {
@@ -39,6 +40,9 @@ async function main() {
     console.log(`Zuse API listening on ${settings.host}:${settings.port}. Agent runs are submitted to the durable outbox; start a separate worker.`);
     process.once("SIGINT", () => { void stop().catch(() => { process.exitCode = 1; }); });
     process.once("SIGTERM", () => { void stop().catch(() => { process.exitCode = 1; }); });
+    process.on("message", (message) => {
+      if ((message as { type?: string })?.type === "zuse.shutdown") void stop().catch(() => { process.exitCode = 1; });
+    });
   } catch (error) { await stop(); throw error; }
 }
 main().catch(() => { console.error("API startup failed. Check environment settings, migrations, PostgreSQL and object storage."); process.exitCode = 1; });

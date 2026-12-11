@@ -21,6 +21,7 @@ async function main() {
     if (stopping) return; stopping = true;
     try { await Promise.all([worker.close(), publisher.close()]); } finally {
       objects.close(); await pool.end();
+      if (process.connected) process.disconnect();
     }
   };
   try {
@@ -30,6 +31,9 @@ async function main() {
     console.log(`Agent worker ${worker.id} and publishing queue ready; execution host ${worker.settings.executionHost}.`);
     process.once("SIGINT", () => { void stop().catch(() => { process.exitCode = 1; }); });
     process.once("SIGTERM", () => { void stop().catch(() => { process.exitCode = 1; }); });
+    process.on("message", (message) => {
+      if ((message as { type?: string })?.type === "zuse.shutdown") void stop().catch(() => { process.exitCode = 1; });
+    });
   } catch (error) { await stop(); throw error; }
 }
 main().catch(() => { console.error("Worker failed to start. Check migrations, Redis, PostgreSQL and object storage."); process.exitCode = 1; });
