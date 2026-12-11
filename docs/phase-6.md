@@ -17,8 +17,9 @@ receive no model credentials or quota authority.
 
 Only the deployment's current `ZUSE_MODEL` and endpoint are enabled. Sessions
 cannot substitute another model/endpoint or increase the deployment's context
-and output caps. Changing those settings can make old sessions ineligible;
-create a session with the new settings. Multiple model registration/selection
+and output caps. Existing sessions use a fresh deployment-owned configuration
+snapshot for each run, so changing those settings no longer invalidates their
+saved workspace/history. `.env` model settings reload between runs. Multiple model registration/selection
 remains future work once the initial models are chosen.
 
 ## Run
@@ -117,9 +118,9 @@ version. Older versions and uncertain/failed uploads still count; a failed
 checkpoint cannot refund capacity and then keep orphan objects for free.
 Deleting a session releases its ledger entries only after S3 prefix deletion
 succeeds. Initializing sessions count toward capacity until they become ready
-or failed. An API crash during initial import can leave one blocked; automated
-initial-import recovery and historical-object garbage collection remain deployment
-work. The direct CLI is outside global sandbox admission.
+or failed. Abandoned imports are detected under the session advisory lock, and the
+next instruction retries the original import in the same session. Historical-object
+garbage collection remains deployment work. The direct CLI is outside global sandbox admission.
 
 `GET /usage` requires normal API authentication and returns only that user's
 tokens, remaining allowance, compute, stored bytes, limits and UTC reset times.

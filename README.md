@@ -24,9 +24,7 @@ npm run infra:up
 npm run setup:local
 npm run sandbox:build
 npm run build
-npm run api
-# In a separate terminal:
-npm run worker
+npm start
 ```
 
 Open **http://127.0.0.1:3001** for the built UI. Development mode asks for the
@@ -42,9 +40,24 @@ infrastructure settings and a private API token. Set `ZUSE_API_KEY` and
 supported context/output limits. The default endpoint is NVIDIA's OpenAI-compatible
 API; the model ID is configurable. Never commit a real key.
 
+`npm start` brings up the existing infrastructure volumes, applies migrations, ensures
+the checkpoint bucket and sandbox image exist, and supervises the API and worker.
+It retries startup while Docker/storage are unavailable and restarts exited app
+processes. Keep this command running; after a computer restart, start Docker Desktop
+and run `npm start` again. It does not install an operating-system startup service.
+`npm run api` and `npm run worker` remain available for separate terminals.
+
 Local Redis uses `redis://127.0.0.1:16379`. Older `.env` files using port `63799`
 must update `REDIS_URL` to match; that high port can fall in Windows' reserved
-port ranges after a Docker restart. Restart the worker after changing `.env`.
+port ranges after a Docker restart. Infrastructure/auth changes require restarting
+the app. Model settings and provider keys in `.env` reload between runs.
+
+Existing sessions now use the current deployment model, endpoint, context/output
+limits and API key on their next instruction. Change those values together in
+`.env`; files and conversation stay with the same session UUID. Running work keeps
+its original configuration until it finishes. Explicit environment overrides take
+precedence; restart environment-only deployments after changing those variables.
+See [sandbox recovery and token accounting](docs/sandbox-recovery.md).
 
 ```powershell
 npm run dev -- --help
@@ -140,14 +153,15 @@ The adapter exposes partial tool output; the CLI prints finalized tool output to
 avoid repeating cumulative chunks. Tool failures go back to Pi for correction.
 A completed run means execution ended; it does not guarantee a solved task.
 
-## Phase 2 limits
+## Sandbox limits
 
 | Resource | Limit |
 |---|---|
-| CPU | 1 CPU |
-| RAM / RAM+swap | 512 MiB / 512 MiB |
-| Processes | 128 |
-| Writable workspace | 256 MiB tmpfs, owned by UID 1000; permits executable build/test scripts |
+| CPU | 2 CPUs for coding; 1 for import/provisioning/review |
+| RAM / RAM+swap | 3 GiB / 3 GiB for coding; 4 GiB for dependency provisioning; 512 MiB for import/review |
+| Processes | 256 |
+| Writable source workspace | 512 MiB tmpfs for coding, owned by UID 1000 |
+| Dependencies / Next build cache | Separate disposable Docker volumes, removed with the container |
 | Temporary files | 64 MiB tmpfs |
 | Tool duration | No default deadline; explicit tool-call timeouts and Stop are supported |
 | Run duration | No active-run deadline or hourly/daily compute-time quota |
@@ -157,13 +171,29 @@ A completed run means execution ended; it does not guarantee a solved task.
 Tmpfs usage counts toward container memory. The root filesystem is read-only;
 tools run as UID 1000 with all capabilities dropped and no new privileges. No host
 bind mounts, Docker socket, ports or credentials are passed to the container.
-Workspace import excludes `.git`, `node_modules`, `.zuse`, `.ssh`, `.aws`, `.codex`,
+Workspace import excludes `.git`, `node_modules`, `.next`, `.zuse`, `.ssh`, `.aws`, `.codex`,
 `.agents` and `.env*`; symlinks and nonregular entries are rejected. This is not a
 general secret scanner: choose an input directory containing only intended files.
 
-Networking is disabled in this phase. Node, Bash, Git, ripgrep and fd are preinstalled;
-external dependency installation requires a later controlled-network design. These
-restrictions are developmental defaults, not a claim of public multi-tenant safety.
+The coding shell remains offline. The agent's `installDependencies` tool provisions
+public npm packages in a separate disposable network container, using validated
+manifests/lockfiles with scripts disabled and no source code, `.npmrc`, Git metadata
+or provider credentials. It then disconnects that container, transfers dependencies,
+and runs lifecycle rebuild scripts in the offline coding container. Existing
+lockfiles use `npm ci`; `updateLockfile: true` uses `npm install` while retaining
+existing version pins where possible. `legacyPeerDeps: true` is available when a
+project requires it. This currently supports a single root npm project; private
+registries, arbitrary URL/Git/file dependencies and npm workspaces are rejected.
+
+Node, Bash, Git, ripgrep, fd, Python, Make and C++ build tools are preinstalled.
+`node_modules` and `.next` are excluded from checkpoint saves/restores; source,
+lockfiles and conversation remain durable. After a fresh restore, the agent
+re-provisions dependencies from the saved lockfile before building/testing.
+Direct npm registry requests from Bash still fail promptly in offline mode and
+point the agent to `installDependencies`. Repeated
+identical tool failures stop with an explicit recoverable error after three attempts;
+successful repeated reads and checks are allowed.
+These remain local development boundaries, not a claim of public multi-tenant safety.
 Docker hardening and the spec's public-release isolation gate still apply.
 
 No project/global extensions, skills, prompt templates or configuration are
@@ -192,11 +222,12 @@ npm run test:api
 `npm test` runs Phase 1 regression tests using a local scripted model endpoint and
 real Pi tools. `npm run test:docker` requires the built image and running Docker;
 it runs real containers and fails if Docker is unavailable. It checks all seven
-tools, parallel independent workspaces, host-file preservation, resource settings,
+file/shell tools plus the trusted npm installer, parallel independent workspaces, host-file preservation, resource settings,
 disk exhaustion, credential boundaries, cancellation, deadlines, detached-child
 cleanup, container removal and the host Pi loop calling remote tools. It also tests
 archive fidelity, saved context across app restarts, real idle shutdown, checkpoint
-integrity, and recovery from an app killed during a shell command. Test files run
+integrity, real public package installation, offline lifecycle/build/test execution,
+lockfile updates, and recovery from an app killed during a shell command. Test files run
 serially to avoid competing with each other's intentionally short deadlines.
 `test:api` additionally requires the Compose services. It uses an isolated database
 schema and temporary object bucket to verify migrations, ownership, validation,

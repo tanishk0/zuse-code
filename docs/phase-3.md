@@ -22,8 +22,8 @@ provisions a new container from the checkpoint. Automatic shutdown happens after
 15 minutes without an active run; closing the app also saves and removes compute.
 For a short development demonstration, use `--idle-timeout-ms 5000`.
 `--sessions-dir <directory>` changes local storage. Listing requires neither
-model credentials nor a running Docker engine. Reopening uses the saved model
-configuration and the current environment's API key.
+model credentials nor a running Docker engine. Reopening uses the current deployment
+model configuration and API key while retaining the saved workspace and Pi history.
 
 ## Storage and consistency
 
