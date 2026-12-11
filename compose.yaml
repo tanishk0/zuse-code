@@ -14,6 +14,7 @@ services:
       timeout: 3s
       retries: 30
   postgres:
+    restart: unless-stopped
     image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
     environment:
       POSTGRES_USER: zuse
@@ -29,6 +30,7 @@ services:
       timeout: 3s
       retries: 30
   object-storage:
+    restart: unless-stopped
     image: rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
     command: /data
     environment:
