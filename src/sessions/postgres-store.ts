@@ -66,7 +66,7 @@ export class PostgresSessionStore implements SessionPersistence {
     this.assertOwned();
     await transaction(this.client, async () => {
       await this.verifyFence();
-      const result = await this.client.query("UPDATE sessions SET recovery=$2,updated_at=now() WHERE id=$1 AND status!='deleted' RETURNING id", [this.state.id, this.state.recovery ?? null]);
+      const result = await this.client.query("UPDATE sessions SET recovery=$2,model_config=$3,updated_at=now() WHERE id=$1 AND status!='deleted' RETURNING id", [this.state.id, this.state.recovery ?? null, this.state.model]);
       if (!result.rowCount) throw new Error("Session is no longer writable.");
       const run = this.state.lastRun;
       if (run) {

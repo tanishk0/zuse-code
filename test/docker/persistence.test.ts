@@ -97,6 +97,53 @@ test("session survives app restart and idle shutdown with prior messages in the 
   }
 });
 
+test("CLI sessions resume with current model credentials and replace lost idle compute", { timeout: 90000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "zuse-rotation-"));
+  const workspace = join(root, "input");
+  const { mkdir } = await import("node:fs/promises"); await mkdir(workspace);
+  await writeFile(join(workspace, "original.txt"), "original");
+  const requests: Array<{ body: string; authorization?: string }> = [];
+  const server = createServer(async (req, res) => {
+    let body = ""; for await (const chunk of req) body += chunk;
+    requests.push({ body, authorization: req.headers.authorization });
+    const step = requests.length;
+    if (step === 1) reply(res, undefined, { name: "write", args: { path: "remember.txt", content: "saved-before-rotation" } });
+    else if (step % 2 === 1) reply(res, undefined, { name: "read", args: { path: "remember.txt" } });
+    else reply(res, "Files and history are available.");
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  const address = server.address(); assert.ok(address && typeof address !== "string");
+  let current: AgentConfig = { apiKey: "original-key", model: "original-model", baseUrl: `http://127.0.0.1:${address.port}/v1`, contextWindow: 32768, maxTokens: 4096 };
+  const options = { root: join(root, "sessions"), configSource: () => current };
+  let session: SavedSession | undefined;
+  try {
+    session = await SavedSession.create(current, workspace, options);
+    const id = session.id;
+    assert.equal(await session.prompt("Remember this task across model changes.", () => {}), "completed");
+    await session.close();
+    current = { ...current, model: "replacement-model", apiKey: "replacement-key", maxTokens: 2048 };
+    session = await SavedSession.open(current, id, options);
+    const events: AgentEvent[] = [];
+    assert.equal(await session.prompt("Read the saved file.", (event) => events.push(event)), "completed");
+    assert.equal(JSON.parse(requests[2]!.body).model, "replacement-model");
+    assert.equal(requests[2]!.authorization, "Bearer replacement-key");
+    assert.match(requests[2]!.body, /Remember this task across model changes/);
+    assert.match(JSON.stringify(events), /saved-before-rotation/);
+    await dockerCommand(["rm", "-f", session.containerName!]);
+    assert.equal(await session.prompt("Continue after Docker lost the idle container.", () => {}), "completed");
+    assert.match(requests[4]!.body, /Read the saved file/);
+    current = { ...current, model: "third-model", apiKey: "third-key" };
+    assert.equal(await session.prompt("Continue without restarting the CLI.", () => {}), "completed");
+    assert.equal(JSON.parse(requests[6]!.body).model, "third-model");
+    assert.equal(requests[6]!.authorization, "Bearer third-key");
+    assert.equal(session.store.state.model.model, "third-model");
+  } finally {
+    await session?.close();
+    const stopped = new Promise<void>((accept) => server.close(() => accept())); server.closeAllConnections(); await stopped;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("an interrupted run is marked failed and an orphan container is removed without replaying tools", { timeout: 60000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), "zuse-recover-"));
   const config: AgentConfig = { apiKey: "not-used", baseUrl: "http://127.0.0.1:1/v1", model: "test",

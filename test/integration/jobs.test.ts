@@ -176,7 +176,7 @@ test("old saved timeouts cannot interrupt active work and no deadline is assigne
     const completed = await h.terminal(run);
     assert.equal(completed.status, "completed", completed.error);
     assert.equal(completed.deadline_at, null);
-    assert.equal((await h.repository.session(session, h.owner)).model_config.timeoutMs, 1000);
+    assert.equal((await h.repository.session(session, h.owner)).model_config.timeoutMs, h.model.timeoutMs);
     assert.match(JSON.stringify(await h.repository.events(run, h.owner)), /continued-with-current-deadline/);
   } finally { await h.close(); }
 });

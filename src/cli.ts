@@ -2,7 +2,7 @@
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { createMinimalAgent } from "./agent.js";
-import { loadConfig } from "./config.js";
+import { ModelConfigSource } from "./model-config.js";
 import { redact, type AgentEvent } from "./events.js";
 import { SavedSession } from "./sessions/session.js";
 import { SessionStore } from "./sessions/store.js";
@@ -53,7 +53,8 @@ async function main() {
     }
     return;
   }
-  const config = loadConfig();
+  const models = new ModelConfigSource();
+  const config = models.config();
   if (!["docker", "local"].includes(values.backend)) throw new Error("Backend must be docker or local.");
   if (values.backend === "local" && values.session) throw new Error("Saved sessions require the Docker backend.");
   let saved: SavedSession | undefined;
@@ -91,6 +92,7 @@ async function main() {
         if (pending && (pending.status !== "running" || pending.lease_token)) throw new Error("This session has worker-managed work. Use the API to answer questions, inspect/cancel it or wait for worker recovery before opening it in the CLI.");
       }
       const options = { root: values["sessions-dir"],
+        configSource: () => models.config(),
         ...(postgresStore ? { store: postgresStore } : {}),
         ...(values["idle-timeout-ms"] ? { idleTimeoutMs: Number(values["idle-timeout-ms"]) } : {}),
         onNotice: (message: string) => console.log(`\n[session] ${redact(message, config.apiKey)}`),

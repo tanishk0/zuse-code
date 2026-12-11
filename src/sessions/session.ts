@@ -13,6 +13,7 @@ export interface SessionOptions {
   executionToken?: string; beforeTool?: () => Promise<void>;
   modelStream?: StreamFunction;
   trustedTools?: ToolDefinition[]; shouldPause?: () => boolean;
+  configSource?: () => AgentConfig;
 }
 function validate(options: SessionOptions) {
   const timeout = options.idleTimeoutMs ?? 15 * 60 * 1000;
@@ -58,7 +59,8 @@ export class SavedSession {
     validate(options);
     const store = options.store ?? await SessionStore.open(options.root ?? ".zuse/sessions", id);
     if (store.state.id !== id) { await store.close(); throw new Error("Session store identity does not match."); }
-    const session = new SavedSession(store, { ...store.state.model, apiKey: config.apiKey }, options);
+    // Files/history belong to the session; endpoint, model and credentials belong to this run.
+    const session = new SavedSession(store, { ...config }, options);
     try {
       await store.committed();
       await DockerSandbox.removeSessionContainer(id, options.executionToken);
@@ -75,7 +77,12 @@ export class SavedSession {
     } catch (error) { await session.close(); throw error; }
   }
   private async start(workspace?: string) {
-    if (this.agent) return;
+    if (this.agent) {
+      if (await this.sandbox!.healthy()) return;
+      this.agent.dispose(); this.agent = undefined;
+      await this.sandbox!.dispose(); this.sandbox = undefined;
+      this.notice("Previous compute stopped. Restoring the last committed files and conversation without replaying commands.");
+    }
     this.store.assertOwned();
     const saved = this.store.state.checkpoint ? await this.store.committed() : undefined;
     this.sandbox = await DockerSandbox.create(saved ? undefined : workspace, { sessionId: this.id, archive: saved?.archive, executionToken: this.options.executionToken });
@@ -85,6 +92,7 @@ export class SavedSession {
       if (this.store.state.recovery) {
         this.manager.appendCustomMessageEntry("recovery", this.store.state.recovery, true);
       }
+      if (saved) this.manager.appendCustomMessageEntry("resume", `Workspace and conversation restored together from checkpoint ${saved.checkpoint.createdAt}. Completed actions in this history are already reflected in these files. Follow the user's current instruction and continue unfinished work; inspect current state before retrying an interrupted action. Do not restart the original task or repeat successful edits. An interrupted transcript may contain actions after this checkpoint that were not committed. The installDependencies tool is now available for public npm packages even if older turns reported installation blocked. Dependencies and .next build caches are not restored; provision dependencies from the lockfile before running builds/tests.`, false);
       const tools = this.sandbox.toolDefinitions().map((tool) => ({ ...tool, execute: async (...args: Parameters<typeof tool.execute>) => {
         await this.options.beforeTool?.();
         return tool.execute(...args);
@@ -121,7 +129,17 @@ export class SavedSession {
     return this.exclusive(async () => {
       try {
         this.store.assertOwned();
+        const current = this.options.configSource?.();
+        if (current && JSON.stringify(current) !== JSON.stringify(this.config)) {
+          if (this.sandbox && await this.sandbox.healthy()) await this.checkpoint("model configuration changed");
+          this.agent?.dispose(); this.agent = undefined;
+          await this.sandbox?.dispose(); this.sandbox = undefined;
+          this.config = { ...current };
+          this.notice(`Continuing this workspace with model ${current.model}.`);
+        }
         await this.start();
+        const { apiKey: _key, ...model } = this.config;
+        this.store.state.model = model;
         this.store.state.lastRun = { id: runId ?? randomUUID(), instruction, status: "running", startedAt: new Date().toISOString() };
         await this.store.save();
         await this.store.writeRunHistory(this.serialize());
@@ -131,6 +149,7 @@ export class SavedSession {
           if (event.type === "run.finished") runError = event.error;
           else onEvent(event);
         }, signal);
+        if (runError) this.manager!.appendCustomMessageEntry("run_outcome", `The previous run ended with status ${status}: ${runError} The task may still be unfinished. Preserve completed work and address this blocker or change approach before retrying the same action.`, false);
         try { await this.checkpoint(`run ${status}`); }
         catch (error) {
           status = "failed";
