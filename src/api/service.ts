@@ -17,10 +17,14 @@ export class SessionService {
   private closing = false;
   readonly reviews: ReviewService;
   readonly publishing: PublishingService;
-  constructor(readonly repository: Repository, readonly objects: ObjectStorage, readonly model: Omit<AgentConfig, "apiKey">,
+  constructor(readonly repository: Repository, readonly objects: ObjectStorage, private readonly modelSource: Omit<AgentConfig, "apiKey"> | (() => Omit<AgentConfig, "apiKey">),
     readonly workspaces: ReadonlyMap<string, string>, readonly github?: GitHubRepositories, private importer: ImportRepository = importRepository) {
     this.reviews = new ReviewService(repository, objects);
     this.publishing = new PublishingService(repository, this.reviews, github);
+  }
+  get model() {
+    try { return typeof this.modelSource === "function" ? this.modelSource() : this.modelSource; }
+    catch (error) { throw new HttpError(503, error instanceof Error ? error.message : "Model configuration is unavailable."); }
   }
   async create(owner: string, workspace: string, title: string) {
     if (this.closing) throw new HttpError(503, "Server is shutting down.");
@@ -42,26 +46,49 @@ export class SessionService {
     let sandbox: DockerSandbox | undefined;
     try {
       store = await PostgresSessionStore.open(this.repository, this.objects, id, owner);
+      const current = await this.repository.session(id, owner);
+      if (current.checkpoint_id) {
+        await store.committed();
+        await store.client.query("UPDATE sessions SET status='ready' WHERE id=$1", [id]);
+        return this.repository.session(id, owner);
+      }
+      // The advisory lock proves no importer still owns this session.
+      await DockerSandbox.removeSessionContainer(id);
+      await store.client.query("UPDATE sessions SET status='initializing',updated_at=now() WHERE id=$1", [id]);
       sandbox = await provision();
       const manager = SessionManager.inMemory(store.directory);
       const history = [manager.getHeader(), ...manager.getEntries()].map((entry) => JSON.stringify(entry)).join("\n") + "\n";
       await store.commit(history, "initial workspace import", (file) => sandbox!.checkpoint(file));
-      await sandbox.dispose(); await store.close();
       return await this.repository.session(id, owner);
     } catch (error) {
-      try { await sandbox?.dispose(); } finally { await store?.close(); }
-      await this.repository.pool.query("UPDATE sessions SET status='failed',updated_at=now() WHERE id=$1", [id]);
+      if (store) await store.client.query("UPDATE sessions SET status='failed',updated_at=now() WHERE id=$1 AND checkpoint_id IS NULL", [id]).catch(() => {});
       throw error;
+    } finally {
+      try { await sandbox?.dispose(); } finally { await store?.close(); }
     }
+  }
+  private async restoreInitialization(owner: string, row: Awaited<ReturnType<Repository["session"]>>) {
+    if (row.repository) {
+      if (!this.github) throw new HttpError(503, "GitHub integration is not configured.");
+      const source = row.repository as RepositorySource;
+      const { token } = await this.github.select(owner, { fullName: source.fullName, branch: source.baseBranch,
+        ...(source.installationId ? { installationId: source.installationId } : {}) });
+      return this.initialize(owner, row.id, () => withRepositoryArchive(source, token,
+        (archive) => DockerSandbox.create(undefined, { sessionId: row.id, archive }), this.importer));
+    }
+    const path = this.workspaces.get(row.workspace_ref);
+    if (!path) throw new HttpError(409, "The initial import was interrupted. Restore this session's trusted workspace alias to retry it.");
+    return this.initialize(owner, row.id, () => DockerSandbox.create(path, { sessionId: row.id }));
   }
   async start(owner: string, id: string, instruction: string) {
     if (this.closing) throw new HttpError(503, "Server is shutting down.");
-    const row = await this.repository.session(id, owner);
+    let row = await this.repository.session(id, owner);
     if (row.repository) {
       if (!this.github) throw new HttpError(503, "GitHub integration is not configured.");
       await this.github.recheck(owner, row.repository as RepositorySource);
     }
-    return submitRun(this.repository, owner, id, instruction);
+    if (row.status !== "ready") row = await this.restoreInitialization(owner, row);
+    return submitRun(this.repository, owner, id, instruction, this.model);
   }
   async history(owner: string, id: string) {
     // Read-only history does not take the execution lock and can be inspected during a run.
@@ -98,7 +125,7 @@ export class SessionService {
       if (!this.github) throw new HttpError(503, "GitHub integration is not configured.");
       await this.github.recheck(owner, session.repository as RepositorySource);
     }
-    return answerQuestion(this.repository, owner, question, answer);
+    return answerQuestion(this.repository, owner, question, answer, this.model);
   }
   async remove(owner: string, id: string) {
     await this.repository.session(id, owner, true);

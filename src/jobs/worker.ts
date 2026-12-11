@@ -17,6 +17,7 @@ import { modelGateway } from "../quotas/gateway.js";
 import type { GitHubRepositories, RepositorySource } from "../github/repositories.js";
 import { trustedTools } from "../tools/trusted.js";
 import { WebService } from "../web/service.js";
+import { workerHealthKey } from "./health.js";
 
 export class AgentWorker {
   readonly id = randomUUID();
@@ -26,7 +27,8 @@ export class AgentWorker {
   private maintaining = false;
   private controllers = new Map<string, AbortController>();
   private closing = false;
-  constructor(readonly repository: Repository, readonly objects: ObjectStorage, readonly model: AgentConfig,
+  private broker?: Promise<void>;
+  constructor(readonly repository: Repository, readonly objects: ObjectStorage, private readonly modelSource: AgentConfig | (() => AgentConfig),
     readonly settings: JobSettings, private notice: (message: string) => void = () => {}, private github?: GitHubRepositories, private web = new WebService()) {
     this.transport = new RunQueue(repository, settings);
     this.worker = new Worker("runs", async (job) => {
@@ -37,21 +39,45 @@ export class AgentWorker {
     this.worker.on("error", () => this.notice("Worker Redis connection unavailable; database state is retained."));
     this.worker.on("failed", () => { /* Safe pre-claim retries remain queued in PostgreSQL. */ });
   }
+  get model() { return typeof this.modelSource === "function" ? this.modelSource() : this.modelSource; }
   async start() {
     await this.worker.waitUntilReady();
-    void this.worker.run().catch(() => this.notice("Worker broker loop stopped; restart the worker."));
+    this.broker = this.runBroker();
     await this.tick();
     this.maintenance = setInterval(() => { void this.tick().catch(() => this.notice("Worker maintenance failed; retry pending.")); }, this.settings.pollMs);
     this.maintenance.unref();
     return this;
   }
+  private async runBroker() {
+    while (!this.closing) {
+      try { await this.worker.run(); }
+      catch { if (!this.closing) this.notice("Worker broker loop stopped; reconnecting."); }
+      if (!this.closing) await new Promise((accept) => setTimeout(accept, 1000));
+    }
+  }
   async tick() {
     if (this.maintaining || this.closing) return;
     this.maintaining = true;
-    try { await this.reconcile(); await this.transport.publishOnce(); }
+    try {
+      await this.reconcile(); await this.transport.publishOnce();
+      if (this.worker.isRunning()) await (await this.transport.queue.getBackend().client).set(workerHealthKey(this.transport), this.id, { PX: 15000 });
+    }
     finally { this.maintaining = false; }
   }
   async reconcile() {
+    // Initial imports hold the same advisory lock as runs. Free abandoned capacity;
+    // the next instruction can retry import into this same session ID.
+    const imports = await this.repository.pool.query("SELECT id,owner_id FROM sessions WHERE status='initializing' AND updated_at<now()-interval '2 minutes' LIMIT 32");
+    for (const row of imports.rows) {
+      let store: PostgresSessionStore | undefined;
+      try {
+        store = await PostgresSessionStore.open(this.repository, this.objects, row.id, row.owner_id);
+        await DockerSandbox.removeSessionContainer(row.id);
+        await store.client.query("UPDATE sessions SET status='failed',recovery='Initial import was interrupted; send an instruction to retry in this session.',updated_at=now() WHERE id=$1 AND status='initializing' AND checkpoint_id IS NULL", [row.id]);
+      } catch (error) {
+        if (!(error instanceof HttpError && error.statusCode === 409)) this.notice("Initial import recovery pending; storage or Docker is unavailable.");
+      } finally { await store?.close(); }
+    }
     const expired = await this.repository.pool.query(`SELECT r.*,s.owner_id FROM runs r JOIN sessions s ON s.id=r.session_id
       WHERE r.status='running' AND r.lease_token IS NOT NULL AND r.lease_expires_at<clock_timestamp()
       AND r.execution_host=$1 AND s.status!='deleted' LIMIT 32`, [this.settings.executionHost]);
@@ -97,6 +123,7 @@ export class AgentWorker {
     let polling = false;
     let status: RunStatus = "failed";
     let failure: string | undefined;
+    let selected: AgentConfig | undefined;
     let session: SavedSession | undefined;
     let closingStore = false;
     let events: Promise<void> = Promise.resolve();
@@ -120,13 +147,10 @@ export class AgentWorker {
         if (!this.github) throw new Error("GitHub access cannot be verified by this worker; configure the GitHub integration.");
         await this.github.recheck(row.owner_id, row.repository as RepositorySource, controller.signal);
       }
-      const selected = { ...store.state.model, apiKey: this.model.apiKey };
-      // Stored sessions may not choose another endpoint/model or raise the current deployment's caps.
-      if (selected.model !== this.model.model || selected.baseUrl !== this.model.baseUrl ||
-          selected.contextWindow > this.model.contextWindow || selected.maxTokens > this.model.maxTokens)
-        throw new Error("Session model is no longer enabled; create a session with the current model settings.");
+      // Snapshot trusted deployment settings once. Rotation affects the next run, never an active one.
+      selected = { ...this.model };
       const trusted = trustedTools(this.repository, id, token, this.web);
-      session = await SavedSession.open({ ...this.model, apiKey: "gateway-managed" }, row.session_id, {
+      session = await SavedSession.open({ ...selected, apiKey: "gateway-managed" }, row.session_id, {
         store, executionToken: token, beforeTool: () => store.verifyFence(),
         modelStream: modelGateway(new Budgets(this.repository.pool), selected, id, token),
         trustedTools: trusted.tools, shouldPause: trusted.shouldPause,
@@ -135,7 +159,7 @@ export class AgentWorker {
       status = await session.prompt(row.instruction, append, controller.signal, id);
       await events;
     } catch (error) {
-      failure = error instanceof Error ? error.message.split(this.model.apiKey).join("[REDACTED]") : "Worker execution failed.";
+      failure = error instanceof Error ? (selected?.apiKey ? error.message.split(selected.apiKey).join("[REDACTED]") : error.message) : "Worker execution failed.";
       status = "failed";
     } finally {
       let cleaned = false;
@@ -164,6 +188,7 @@ export class AgentWorker {
     this.closing = true; clearInterval(this.maintenance);
     for (const controller of this.controllers.values()) controller.abort();
     await this.worker.close();
+    await this.broker;
     while (this.maintaining) await new Promise((accept) => setTimeout(accept, 25));
     await this.transport.close();
   }

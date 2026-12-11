@@ -23,6 +23,8 @@ import { AgentWorker } from "../../src/jobs/worker.js";
 import { RunQueue } from "../../src/jobs/queue.js";
 import { finishRun } from "../../src/jobs/runs.js";
 import type { AgentConfig } from "../../src/config.js";
+import { ModelConfigSource } from "../../src/model-config.js";
+import { executionReady } from "../../src/jobs/health.js";
 
 function reply(res: ServerResponse, tool?: { name: string; args: object }) {
   const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: `call-${randomUUID()}`, type: "function",
@@ -47,8 +49,10 @@ async function harness() {
     accessKeyId: "zuse-local", secretAccessKey: "zuse-local-development", forcePathStyle: true };
   const objects = new ObjectStorage(storage); await objects.initialize();
   const responses: Array<(res: ServerResponse) => void> = []; let requests = 0;
+  const received: Array<{ body: string; authorization?: string; url?: string }> = [];
   const server = createServer(async (req, res) => {
-    for await (const _chunk of req) { /* consume */ } requests++;
+    let body = ""; for await (const chunk of req) body += chunk; requests++;
+    received.push({ body, authorization: req.headers.authorization, url: req.url });
     const next = responses.shift(); if (next) next(res); else { res.writeHead(500); res.end("Unexpected model request."); }
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
@@ -65,11 +69,11 @@ async function harness() {
     const creator = new SessionService(repository, objects, { ...model, timeoutMs }, new Map([["fixture", workspace]]));
     const row = await creator.create(owner, "fixture", "Durable worker test"); ids.push(row.id); return row.id as string;
   }
-  async function startWorker() {
-    const worker = new AgentWorker(repository, objects, model, settings); workers.push(worker); await worker.start(); return worker;
+  async function startWorker(source: AgentConfig | (() => AgentConfig) = model) {
+    const worker = new AgentWorker(repository, objects, source, settings); workers.push(worker); await worker.start(); return worker;
   }
   const terminal = (id: string) => until(async () => { const row = await repository.run(id, owner); return ["queued", "running"].includes(row.status) ? undefined : row; });
-  return { url: url.href, storage, model, settings, repository, objects, owner, service, app, responses, workers, ids,
+  return { url: url.href, root, received, storage, model, settings, repository, objects, owner, service, app, responses, workers, ids,
     requests: () => requests, session, startWorker, terminal, async close() {
       await app.close(); for (const worker of workers) await worker.close();
       const broker = new RunQueue(repository, settings); await broker.queue.obliterate({ force: true }); await broker.close();
@@ -198,5 +202,116 @@ test("Stop cancels a quiet active command without relying on a run deadline", { 
     assert.ok((await h.repository.events(run, h.owner)).some((event) => event.type === "tool.started"));
     const { dockerCommand } = await import("../../src/sandbox/process.js");
     await assert.rejects(dockerCommand(["inspect", `zuse-session-${session}-${completed.lease_token}`]), /no such/i);
+  } finally { await h.close(); }
+});
+
+test("the same saved session survives days away, live model/key/endpoint rotation and invalid credentials", { timeout: 120000 }, async () => {
+  const h = await harness();
+  const file = join(h.root, ".env");
+  async function configure(model: string, key: string, baseUrl = h.model.baseUrl) {
+    await writeFile(file, `ZUSE_MODEL=${model}\nZUSE_API_KEY=${key}\nZUSE_BASE_URL=${baseUrl}\nZUSE_CONTEXT_WINDOW=32768\nZUSE_MAX_OUTPUT_TOKENS=2048\n`);
+  }
+  try {
+    await configure("first-model", "first-key");
+    const source = new ModelConfigSource(file, {});
+    const service = new SessionService(h.repository, h.objects, () => source.settings(), new Map());
+    const session = await h.session();
+    const worker = await h.startWorker(() => source.config());
+    await executionReady(worker.transport);
+    h.responses.push((res) => reply(res, { name: "write", args: { path: "remember.txt", content: "persist-across-days" } }), (res) => reply(res));
+    const first = await service.start(h.owner, session, "Remember persist-across-days in a file.");
+    assert.equal((await h.terminal(first)).status, "completed");
+    const checkpoint = (await h.repository.session(session, h.owner)).checkpoint_id;
+    // Expired timestamps must not invalidate a committed workspace. Also emulate an old
+    // model whose saved reservation exceeds today's allowance: submission must use today's model.
+    await h.repository.pool.query("UPDATE sessions SET updated_at=now()-interval '10 days',model_config=jsonb_set(model_config,'{contextWindow}','1048576') WHERE id=$1", [session]);
+    await h.repository.pool.query("UPDATE checkpoints SET created_at=now()-interval '10 days' WHERE id=$1", [checkpoint]);
+    await h.repository.pool.query(`INSERT INTO model_requests(id,owner_id,run_id,model,reserved_tokens,charged_tokens,created_at,expires_at)
+      VALUES($1,$2,$3,'crashed-old-model',1048576,1048576,now()-interval '10 days',now()-interval '1 second')`, [randomUUID(), h.owner, first]);
+    await configure("second-model", "replacement-key", h.model.baseUrl.replace("/v1", "/rotated/v1"));
+    h.responses.push((res) => reply(res, { name: "read", args: { path: "remember.txt" } }), (res) => reply(res));
+    const second = await service.start(h.owner, session, "Read the file I asked you to remember.");
+    assert.equal((await h.terminal(second)).status, "completed");
+    assert.match(h.received[2]!.body, /Remember persist-across-days/);
+    assert.equal(JSON.parse(h.received[2]!.body).model, "second-model");
+    assert.equal(h.received[2]!.authorization, "Bearer replacement-key");
+    assert.equal(h.received[2]!.url, "/rotated/v1/chat/completions");
+    assert.match(JSON.stringify(await h.repository.events(second, h.owner)), /persist-across-days/);
+    assert.equal((await h.repository.session(session, h.owner)).model_config.model, "second-model");
+    const stableCheckpoint = (await h.repository.session(session, h.owner)).checkpoint_id;
+    await configure("second-model", "");
+    const invalid = await service.start(h.owner, session, "Try with the missing key.");
+    assert.equal((await h.terminal(invalid)).status, "failed");
+    assert.equal((await h.repository.session(session, h.owner)).checkpoint_id, stableCheckpoint);
+    await configure("third-model", "fixed-key");
+    h.responses.push((res) => reply(res, { name: "read", args: { path: "remember.txt" } }), (res) => reply(res));
+    const recovered = await service.start(h.owner, session, "Continue after fixing the key.");
+    assert.equal((await h.terminal(recovered)).status, "completed");
+    assert.equal(h.received[4]!.authorization, "Bearer fixed-key");
+    const history = JSON.stringify(await service.history(h.owner, session));
+    assert.match(history, /Remember persist-across-days/);
+    assert.ok(!history.includes("replacement-key"));
+  } finally { await h.close(); }
+});
+
+test("abandoned imports recover in the same session and a live import lock is respected", { timeout: 60000 }, async () => {
+  const h = await harness();
+  try {
+    const row = await h.repository.create(h.owner, "fixture", "Interrupted initial import", h.model);
+    h.ids.push(row.id);
+    const locked = await PostgresSessionStore.open(h.repository, h.objects, row.id, h.owner);
+    try {
+      await assert.rejects(h.service.start(h.owner, row.id, "Continue import."), /already in use/);
+      assert.equal((await h.repository.session(row.id, h.owner)).status, "initializing");
+      await h.repository.pool.query("UPDATE sessions SET updated_at=now()-interval '10 days' WHERE id=$1", [row.id]);
+      const worker = await h.startWorker();
+      await worker.reconcile();
+      assert.equal((await h.repository.session(row.id, h.owner)).status, "initializing", "live import must not be reclaimed");
+    } finally { await locked.close(); }
+    await h.workers[0]!.reconcile();
+    assert.equal((await h.repository.session(row.id, h.owner)).status, "failed");
+    h.responses.push((res) => reply(res, { name: "read", args: { path: "original.txt" } }), (res) => reply(res));
+    const run = await h.service.start(h.owner, row.id, "Continue the interrupted import.");
+    assert.equal((await h.terminal(run)).status, "completed");
+    assert.equal((await h.repository.session(row.id, h.owner)).status, "ready");
+    assert.match(JSON.stringify(await h.repository.events(run, h.owner)), /saved/);
+  } finally { await h.close(); }
+});
+
+test("a model change continues an unfinished task without redoing committed work", { timeout: 90000 }, async () => {
+  const h = await harness();
+  try {
+    const session = await h.session();
+    let current = { ...h.model };
+    const service = new SessionService(h.repository, h.objects, () => current, new Map());
+    await h.startWorker(() => current);
+    h.responses.push(
+      (res) => reply(res, { name: "bash", args: { command: "printf 'completed-once\\n' >> step-one.txt" } }),
+      (res) => reply(res, { name: "read", args: { path: "missing-file.txt" } }),
+      (res) => reply(res, { name: "read", args: { path: "missing-file.txt" } }),
+      (res) => reply(res, { name: "read", args: { path: "missing-file.txt" } }),
+    );
+    const interrupted = await service.start(h.owner, session, "Complete step one exactly once, then complete step two and verify both files.");
+    const stopped = await h.terminal(interrupted);
+    assert.equal(stopped.status, "failed");
+    assert.match(stopped.error, /Stopped a tool loop/);
+    assert.equal(h.requests(), 4, "the repeated failed reads must not request another model turn");
+    current = { ...current, model: "replacement-model", apiKey: "replacement-key", baseUrl: current.baseUrl.replace("/v1", "/replacement/v1") };
+    h.responses.push(
+      (res) => reply(res, { name: "bash", args: { command: "test $(wc -l < step-one.txt) -eq 1 && printf 'step-two-complete\\n' > step-two.txt && echo resumed-without-repeating-step-one" } }),
+      (res) => reply(res, { name: "bash", args: { command: "test $(wc -l < step-one.txt) -eq 1 && grep -q step-two-complete step-two.txt && echo both-steps-verified" } }),
+      (res) => reply(res),
+    );
+    const resumed = await service.start(h.owner, session, "Continue the unfinished task from where you stopped.");
+    assert.equal((await h.terminal(resumed)).status, "completed");
+    const body = h.received[4]!.body;
+    assert.match(body, /Complete step one exactly once/);
+    assert.match(body, /completed-once/);
+    assert.match(body, /Completed actions in this history are already reflected in these files/);
+    assert.match(body, /The previous run ended with status failed: Stopped a tool loop/);
+    assert.equal(JSON.parse(body).model, "replacement-model");
+    const events = JSON.stringify(await h.repository.events(resumed, h.owner));
+    assert.match(events, /resumed-without-repeating-step-one/);
+    assert.match(events, /both-steps-verified/);
   } finally { await h.close(); }
 });

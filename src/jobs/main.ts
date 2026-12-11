@@ -1,5 +1,5 @@
 // Starts an independent BullMQ agent worker; API shutdown does not stop this process or its queued runs.
-import { loadConfig } from "../config.js";
+import { ModelConfigSource } from "../model-config.js";
 import { database } from "../db/database.js";
 import { Repository } from "../db/repository.js";
 import { ObjectStorage, storageOptions } from "../storage/s3.js";
@@ -13,12 +13,15 @@ async function main() {
   const pool = database();
   const objects = new ObjectStorage(storageOptions());
   const github = await githubRuntime(pool);
-  const worker = new AgentWorker(new Repository(pool), objects, loadConfig(), jobSettings(), (message) => console.log(message), github?.repositories);
+  const models = new ModelConfigSource();
+  const worker = new AgentWorker(new Repository(pool), objects, () => models.config(), jobSettings(), (message) => console.log(message), github?.repositories);
   const publisher = new PublishingWorker(worker.repository, new ReviewService(worker.repository, objects), worker.settings, github?.repositories);
   let stopping = false;
   const stop = async () => {
     if (stopping) return; stopping = true;
-    try { await Promise.all([worker.close(), publisher.close()]); } finally { objects.close(); await pool.end(); }
+    try { await Promise.all([worker.close(), publisher.close()]); } finally {
+      objects.close(); await pool.end();
+    }
   };
   try {
     const migration = await pool.query("SELECT 1 FROM schema_migrations WHERE name='006_publishing.sql'");

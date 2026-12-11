@@ -8,7 +8,7 @@ import { Budgets } from "../quotas/budgets.js";
 import { GitHubAuth, readCookie } from "../github/auth.js";
 import { runStreams } from "./stream.js";
 
-export function createApp(service: SessionService, identities: ReadonlyMap<string, string>, github?: GitHubAuth) {
+export function createApp(service: SessionService, identities: ReadonlyMap<string, string>, github?: GitHubAuth, executionCheck?: () => Promise<void>) {
   const app = Fastify({ logger: false, bodyLimit: 65536,
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false } } });
   const owners = new WeakMap<FastifyRequest, string>();
@@ -77,8 +77,10 @@ export function createApp(service: SessionService, identities: ReadonlyMap<strin
   });
   app.get("/healthz", async () => ({ status: "ok" }));
   app.get("/readyz", async (_request, reply) => {
-    try { await service.repository.pool.query("SELECT 1"); await service.objects.ready(); return { status: "ready" }; }
-    catch { return reply.code(503).send({ status: "unavailable" }); }
+    try {
+      await service.repository.pool.query("SELECT 1"); await service.objects.ready();
+      await executionCheck?.(); return { status: "ready" };
+    } catch { return reply.code(503).send({ status: "unavailable", error: "Check PostgreSQL, object storage, Redis, the worker and Docker. Start or restart npm start." }); }
   });
   app.get("/models", async () => [{ id: service.model.model, name: service.model.model }]);
   app.get("/usage", async (request) => new Budgets(service.repository.pool).usage(owner(request)));

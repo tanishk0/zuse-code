@@ -6,8 +6,9 @@ import type { RunStatus, AgentEvent } from "../events.js";
 import type { PostgresSessionStore } from "../sessions/postgres-store.js";
 import { lockQuota, tokenUsage } from "../quotas/budgets.js";
 import { quotaSettings } from "../quotas/config.js";
+import type { AgentConfig } from "../config.js";
 
-export async function submitRun(repository: Repository, owner: string, session: string, instruction: string) {
+export async function submitRun(repository: Repository, owner: string, session: string, instruction: string, model?: Omit<AgentConfig, "apiKey">) {
   const client = await repository.pool.connect();
   try {
     return await transaction(client, async () => {
@@ -23,7 +24,7 @@ export async function submitRun(repository: Repository, owner: string, session: 
       const limits = quotaSettings();
       if (active.length >= limits.activeRuns) throw new HttpError(429, "Active-run allowance exhausted; wait for or cancel the current run.");
       const usage = await tokenUsage(client, owner);
-      const reservation = Number(row.model_config.contextWindow);
+      const reservation = Number((model ?? row.model_config).contextWindow);
       if (usage.hourly + reservation > limits.hourlyTokens || usage.weekly + reservation > limits.weeklyTokens)
         throw new HttpError(429, "Token allowance is insufficient for the next model reservation. Check /usage for UTC reset times.");
       const id = randomUUID();

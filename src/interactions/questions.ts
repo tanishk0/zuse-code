@@ -4,6 +4,7 @@ import { transaction } from "../db/database.js";
 import { HttpError, Repository } from "../db/repository.js";
 import { lockQuota, tokenUsage } from "../quotas/budgets.js";
 import { quotaSettings } from "../quotas/config.js";
+import type { AgentConfig } from "../config.js";
 
 export interface UserQuestion { id: string; question: string; options: string[] }
 export async function prepareQuestion(repository: Repository, run: string, fence: string, call: string, question: string, options: string[]): Promise<UserQuestion> {
@@ -22,7 +23,7 @@ export async function sessionQuestions(repository: Repository, owner: string, se
   return (await repository.pool.query(`SELECT q.id,q.run_id,q.question,q.options,q.status,q.answer,q.continuation_run_id,q.created_at,q.answered_at
     FROM user_questions q JOIN runs r ON r.id=q.run_id WHERE r.session_id=$1 AND q.status!='preparing' ORDER BY q.created_at DESC LIMIT 100`, [session])).rows;
 }
-export async function answerQuestion(repository: Repository, owner: string, id: string, answer: string) {
+export async function answerQuestion(repository: Repository, owner: string, id: string, answer: string, model?: Omit<AgentConfig, "apiKey">) {
   const client = await repository.pool.connect();
   try { return await transaction(client, async () => {
     await lockQuota(client);
@@ -42,7 +43,7 @@ export async function answerQuestion(repository: Repository, owner: string, id: 
     const limits = quotaSettings();
     const active = (await client.query(`SELECT count(*) FROM runs r JOIN sessions s ON s.id=r.session_id WHERE s.owner_id=$1 AND r.status IN ('queued','running')`, [owner])).rows[0].count;
     if (Number(active) >= limits.activeRuns) throw new HttpError(429, "Wait for or cancel your active run before answering this question.");
-    const usage = await tokenUsage(client, owner), reserve = Number(session.model_config.contextWindow);
+    const usage = await tokenUsage(client, owner), reserve = Number((model ?? session.model_config).contextWindow);
     if (usage.hourly + reserve > limits.hourlyTokens || usage.weekly + reserve > limits.weeklyTokens)
       throw new HttpError(429, "Token allowance is insufficient to continue; the question remains pending.");
     const continuation = randomUUID();
