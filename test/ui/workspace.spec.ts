@@ -871,6 +871,30 @@ test("development login rejects a bad token and keeps the valid token out of URL
   ).toBeVisible();
   expect(page.url()).not.toContain("dddd");
 });
+test("a lost response keeps the request ID until the browser confirms submission", async ({ page }) => {
+  await fixture(page);
+  const ids: string[] = [];
+  await page.route(`**/sessions/${sid}/runs`, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    ids.push(route.request().postDataJSON().requestId);
+    if (ids.length === 1) return route.abort();
+    await route.fulfill({ status: 202, json: { run_id: rid } });
+  });
+  await page.goto(`/chat/${sid}`);
+  const input = page.getByLabel("Message Zuse");
+  const send = page.getByRole("button", { name: "Send message" });
+  await input.fill("Check the parser");
+  await send.click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await send.click();
+  await expect(input).toHaveValue("");
+  await input.fill("Check the parser");
+  await send.click();
+  await expect(input).toHaveValue("");
+  expect(ids[0]).toBeTruthy();
+  expect(ids[1]).toBe(ids[0]);
+  expect(ids[2]).not.toBe(ids[0]);
+});
 test("quota rejection preserves the user's instruction for a later retry", async ({
   page,
 }) => {

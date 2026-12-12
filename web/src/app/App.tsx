@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { api, submitInstruction } from "../lib/api";
 import { Icon } from "../components/Icon";
 import { Modal } from "../components/Modal";
 import { Sidebar } from "../components/layout/Sidebar";
@@ -93,11 +93,11 @@ export function App() {
     navigate(session.id);
     if (instruction) {
       try {
-        await api(`/sessions/${session.id}/runs`, "POST", { instruction });
+        await submitInstruction(session.id, instruction);
       } catch (e) {
         setInitialInstruction(instruction);
         setInitialError(
-          `Workspace created, but the task did not start: ${(e as Error).message} Your instruction is kept below for retry.`,
+          `Workspace created. Could not confirm the task started. ${(e as Error).message} Your instruction is kept below for retry.`,
         );
       }
     }
