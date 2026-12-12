@@ -25,7 +25,7 @@ async function main() {
     }
   };
   try {
-    const migration = await pool.query("SELECT 1 FROM schema_migrations WHERE name='006_publishing.sql'");
+    const migration = await pool.query("SELECT 1 FROM schema_migrations WHERE name='008_run_requests.sql'");
     if (!migration.rowCount) throw new Error("Apply migrations before starting the worker.");
     await objects.ready(); await worker.start(); await publisher.start();
     console.log(`Agent worker ${worker.id} and publishing queue ready; execution host ${worker.settings.executionHost}.`);

@@ -74,7 +74,7 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
   const sessionIds: string[] = [];
   try {
     await migrate(pool); await migrate(pool); await objects.initialize();
-    assert.equal((await pool.query("SELECT count(*) FROM schema_migrations")).rows[0].count, "6");
+    assert.equal((await pool.query("SELECT count(*) FROM schema_migrations")).rows[0].count, "8");
     await repository.user(owner); await repository.user(other);
     await worker.start();
     assert.equal((await app.inject({ url: "/sessions" })).statusCode, 401);
@@ -125,6 +125,24 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
     assert.equal(await readFile(join(workspace, "original.txt"), "utf8"), "host stays unchanged");
     // Verify database and advisory-lock protection independently of HTTP checks.
     await worker.worker.pause();
+    const requestId = randomUUID();
+    const submit = (key = requestId, instruction = "Retry me", auth = headers) => app.inject({
+      method: "POST", url: `/sessions/${id}/runs`, headers: auth, payload: { instruction, requestId: key },
+    });
+    const [a, b] = await Promise.all([submit(), submit()]);
+    assert.equal(a.statusCode, 202, a.body);
+    assert.equal(b.statusCode, 202, b.body);
+    const original = a.json().run_id;
+    assert.equal(b.json().run_id, original);
+    assert.equal((await submit(requestId, "Retry me", otherHeaders)).statusCode, 404);
+    await repository.requestCancel(original, owner);
+    assert.equal((await submit()).json().run_id, original);
+    assert.equal((await submit(requestId, "Different")).statusCode, 409);
+    assert.equal((await pool.query("SELECT 1 FROM runs r JOIN run_outbox o ON o.run_id=r.id WHERE r.session_id=$1 AND r.request_id=$2", [id, requestId])).rowCount, 1);
+    const repeat = await submit(randomUUID());
+    assert.equal(repeat.statusCode, 202, repeat.body);
+    assert.notEqual(repeat.json().run_id, original);
+    await repository.requestCancel(repeat.json().run_id, owner);
     const held = await PostgresSessionStore.open(repository, objects, id, owner);
     await assert.rejects(PostgresSessionStore.open(repository, objects, id, owner), /already in use/);
     await held.close();
@@ -170,6 +188,22 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
     finally { await secondApi.close(); }
     await waitForRun(pendingId);
     assert.equal((await app.inject({ url: `/runs/${pendingId}`, headers })).json().status, "cancelled");
+    const list = `/sessions/${id}/checkpoints`;
+    assert.equal((await app.inject({ url: list, headers: otherHeaders })).statusCode, 404);
+    const versions = (await app.inject({ url: list, headers })).json();
+    const initial = created.json().checkpoint_id, latest = (await repository.session(id, owner)).checkpoint_id;
+    assert.ok(versions.some((v: { id: string }) => v.id === initial));
+    assert.ok(!JSON.stringify(versions).includes("workspace_key"));
+    const restore = (target: string, expected: string, auth = headers) => app.inject({
+      method: "POST", url: `/sessions/${id}/restore`, headers: auth, payload: { target, expected },
+    });
+    assert.equal((await restore(initial, latest, otherHeaders)).statusCode, 404);
+    assert.equal((await restore(randomUUID(), latest)).statusCode, 404);
+    assert.equal((await restore(initial, latest)).statusCode, 204);
+    assert.equal((await restore(initial, latest)).statusCode, 409);
+    assert.deepEqual((await app.inject({ url: `/sessions/${id}/history`, headers })).json(), []);
+    assert.equal((await restore(latest, initial)).statusCode, 204);
+    assert.match((await app.inject({ url: `/sessions/${id}/history`, headers })).body, /orchid-api-93/);
     const renamed = await app.inject({ method: "PATCH", url: `/sessions/${id}`, headers, payload: { title: "Renamed" } });
     assert.equal(renamed.json().title, "Renamed");
     assert.equal((await app.inject({ method: "DELETE", url: `/sessions/${id}`, headers: otherHeaders })).statusCode, 404);

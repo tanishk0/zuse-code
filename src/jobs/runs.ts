@@ -8,13 +8,21 @@ import { lockQuota, tokenUsage } from "../quotas/budgets.js";
 import { quotaSettings } from "../quotas/config.js";
 import type { AgentConfig } from "../config.js";
 
-export async function submitRun(repository: Repository, owner: string, session: string, instruction: string, model?: Omit<AgentConfig, "apiKey">) {
+export async function submitRun(repository: Repository, owner: string, session: string, instruction: string, model?: Omit<AgentConfig, "apiKey">, requestId?: string) {
   const client = await repository.pool.connect();
   try {
     return await transaction(client, async () => {
       await lockQuota(client);
       const row = (await client.query("SELECT status,model_config FROM sessions WHERE id=$1 AND owner_id=$2 AND status!='deleted' FOR UPDATE", [session, owner])).rows[0];
       if (!row) throw new HttpError(404, "Session not found.");
+      // The session row lock serializes retries, even if the original run already finished.
+      if (requestId) {
+        const prior = (await client.query("SELECT id,instruction FROM runs WHERE session_id=$1 AND request_id=$2", [session, requestId])).rows[0];
+        if (prior) {
+          if (prior.instruction !== instruction) throw new HttpError(409, "Request ID already used for another instruction.");
+          return prior.id;
+        }
+      }
       if (row.status !== "ready") throw new HttpError(409, "Session is not ready to run.");
       if ((await client.query("SELECT 1 FROM runs WHERE session_id=$1 AND status='waiting_for_user'", [session])).rowCount)
         throw new HttpError(409, "Answer or cancel the pending question before sending another instruction.");
@@ -28,7 +36,7 @@ export async function submitRun(repository: Repository, owner: string, session: 
       if (usage.hourly + reservation > limits.hourlyTokens || usage.weekly + reservation > limits.weeklyTokens)
         throw new HttpError(429, "Token allowance is insufficient for the next model reservation. Check /usage for UTC reset times.");
       const id = randomUUID();
-      await client.query("INSERT INTO runs(id,session_id,instruction,status) VALUES($1,$2,$3,'queued')", [id, session, instruction]);
+      await client.query("INSERT INTO runs(id,session_id,instruction,status,request_id) VALUES($1,$2,$3,'queued',$4)", [id, session, instruction, requestId]);
       await client.query("INSERT INTO run_outbox(run_id) VALUES($1)", [id]);
       return id;
     });

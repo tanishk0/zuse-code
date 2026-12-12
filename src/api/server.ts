@@ -21,7 +21,7 @@ async function main() {
   const models = new ModelConfigSource();
   const service = new SessionService(repository, objects, () => models.settings(), settings.workspaces, github?.repositories);
   const transport = new RunQueue(repository, jobSettings());
-  const app = createApp(service, settings.identities, github?.auth, () => executionReady(transport));
+  const app = createApp(service, settings.identities, github?.auth, () => executionReady(transport, !!github));
   await serveFrontend(app);
   let stopping = false;
   const stop = async () => {
@@ -32,7 +32,7 @@ async function main() {
     }
   };
   try {
-    const migration = await pool.query("SELECT 1 FROM schema_migrations WHERE name='006_publishing.sql'");
+    const migration = await pool.query("SELECT 1 FROM schema_migrations WHERE name='008_run_requests.sql'");
     if (!migration.rowCount) throw new Error("Apply database migrations before starting the API.");
     await objects.ready();
     if (settings.mode === "development") await repository.user(settings.owner);
