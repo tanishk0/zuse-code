@@ -123,7 +123,8 @@ export function createApp(service: SessionService, identities: ReadonlyMap<strin
     type: "object", required: ["title"], additionalProperties: false, properties: { title: { type: "string", minLength: 1, maxLength: 200, pattern: "\\S" } },
   } } }, async (request) => service.repository.rename(request.params.id, owner(request), request.body.title));
   app.delete<{ Params: { id: string } }>("/sessions/:id", { schema: { params } }, async (request, reply) => {
-    await service.remove(owner(request), request.params.id); return reply.code(204).send();
+    const complete = await service.remove(owner(request), request.params.id);
+    return complete ? reply.code(204).send() : reply.code(202).send({ cleanup: "pending" });
   });
   app.get<{ Params: { id: string } }>("/sessions/:id/history", { schema: { params } }, async (request) => service.history(owner(request), request.params.id));
   app.get<{ Params: { id: string } }>("/sessions/:id/checkpoints", { schema: { params } }, async (request) => service.checkpoints(owner(request), request.params.id));
@@ -156,7 +157,9 @@ export function createApp(service: SessionService, identities: ReadonlyMap<strin
   app.post<{ Params: { id: string }; Body: { answer: string } }>("/questions/:id/answer", { schema: { params, body: {
     type: "object", required: ["answer"], additionalProperties: false, properties: { answer: { type: "string", minLength: 1, maxLength: 8000, pattern: "\\S" } },
   } } }, async (request, reply) => reply.code(202).send({ run_id: await service.answer(owner(request), request.params.id, request.body.answer) }));
-  app.get<{ Params: { id: string } }>("/sessions/:id/runs", { schema: { params } }, async (request) => service.repository.runs(request.params.id, owner(request)));
+  app.get<{ Params: { id: string }; Querystring: { before?: string; limit?: string } }>("/sessions/:id/runs", { schema: { params, querystring: {
+    type: "object", additionalProperties: false, properties: { before: params.properties.id, limit: { type: "string", pattern: "^([1-9][0-9]?|100)$" } },
+  } } }, async (request) => service.repository.runs(request.params.id, owner(request), request.query.before, Number(request.query.limit ?? 100)));
   app.post<{ Params: { id: string }; Body: { instruction: string; requestId?: string } }>("/sessions/:id/runs", { schema: { params, body: {
     type: "object", required: ["instruction"], additionalProperties: false,
     properties: { instruction: { type: "string", minLength: 1, maxLength: 32000, pattern: "\\S" }, requestId: params.properties.id },

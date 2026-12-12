@@ -24,6 +24,8 @@ export interface Session {
 }
 export interface Run {
   id: string;
+  question?: string;
+  answer?: string;
   instruction: string;
   status: string;
   error?: string;

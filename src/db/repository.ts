@@ -51,9 +51,16 @@ export class Repository {
     if (!result.rows[0]) throw new HttpError(404, "Run not found.");
     return result.rows[0];
   }
-  async runs(session: string, owner: string) {
+  async runs(session: string, owner: string, before?: string, limit = 100) {
     await this.session(session, owner);
-    return (await this.pool.query("SELECT * FROM (SELECT * FROM runs WHERE session_id=$1 ORDER BY created_at DESC LIMIT 100) recent ORDER BY created_at ASC", [session])).rows;
+    // Resolve the cursor in PostgreSQL to preserve timestamp precision and break ties by UUID.
+    return (await this.pool.query(`SELECT r.*, q.question, a.answer FROM (
+      SELECT * FROM runs WHERE session_id=$1 AND ($2::uuid IS NULL OR (created_at,id) <
+        (SELECT created_at,id FROM runs WHERE session_id=$1 AND id=$2))
+      ORDER BY created_at DESC,id DESC LIMIT $3
+    ) r LEFT JOIN user_questions q ON q.run_id=r.id AND q.status NOT IN ('preparing','pending')
+        LEFT JOIN user_questions a ON a.continuation_run_id=r.id
+    ORDER BY r.created_at,r.id`, [session, before, limit])).rows;
   }
   async events(run: string, owner: string, after = 0) {
     await this.run(run, owner);

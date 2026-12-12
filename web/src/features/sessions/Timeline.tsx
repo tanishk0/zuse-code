@@ -65,12 +65,6 @@ export function Timeline({
 }) {
   return (
     <>
-      {runs.length === 100 && (
-        <p className="notice">
-          Showing the latest 100 turns. The agent retains its saved session
-          memory.
-        </p>
-      )}
       {runs.map((run) => {
         const answered = questions.find(
           (q) => q.run_id === run.continuation_of,
@@ -80,7 +74,7 @@ export function Timeline({
           <section className="turn" key={run.id} aria-label="Conversation turn">
             <div className="message user-message">
               <span className="speaker">You</span>
-              <p>{answered?.answer ?? run.instruction}</p>
+              <p>{run.answer ?? answered?.answer ?? run.instruction}</p>
             </div>
             <div className="message agent-message">
               <span className="speaker">
@@ -127,13 +121,17 @@ export function Timeline({
                   Stopped. Saved work remains available.
                 </p>
               )}
-              {questions
-                .filter((q) => q.run_id === run.id && q.status !== "pending")
-                .map((q) => (
-                  <p className="muted" key={q.id}>
-                    {q.question}
-                  </p>
-                ))}
+              {run.question ? (
+                <p className="muted">{run.question}</p>
+              ) : (
+                questions
+                  .filter((q) => q.run_id === run.id && q.status !== "pending")
+                  .map((q) => (
+                    <p className="muted" key={q.id}>
+                      {q.question}
+                    </p>
+                  ))
+              )}
             </div>
           </section>
         );
