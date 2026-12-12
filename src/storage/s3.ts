@@ -47,7 +47,7 @@ export class ObjectStorage {
     const size = (await stat(file)).size;
     if (size > 280 * 1024 * 1024) throw new Error("Checkpoint exceeds the object upload limit.");
     await this.client.send(new PutObjectCommand({ Bucket: this.options.bucket, Key: key, Body: createReadStream(file),
-      ContentLength: size, ContentType: "application/x-tar", IfNoneMatch: "*" }));
+      ContentLength: size, ContentType: key.endsWith(".bundle") ? "application/octet-stream" : "application/x-tar", IfNoneMatch: "*" }));
   }
   async putText(key: string, text: string) {
     if (Buffer.byteLength(text) > 64 * 1024 * 1024) throw new Error("History exceeds 64 MiB.");

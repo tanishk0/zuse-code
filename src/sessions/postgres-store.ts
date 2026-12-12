@@ -9,8 +9,10 @@ import { HttpError, Repository } from "../db/repository.js";
 import { ObjectStorage } from "../storage/s3.js";
 import { fileHash, type Checkpoint, type SavedState, type SessionPersistence } from "./store.js";
 import { Budgets } from "../quotas/budgets.js";
+import { WorkspaceBundles } from "./bundles.js";
 
 export class PostgresSessionStore implements SessionPersistence {
+  private readonly bundles: WorkspaceBundles;
   private closed = false;
   private lost = false;
   private disconnected = () => { this.lost = true; };
@@ -18,6 +20,7 @@ export class PostgresSessionStore implements SessionPersistence {
   private fencedOut = false;
   private constructor(readonly repository: Repository, readonly objects: ObjectStorage,
     readonly client: PoolClient, readonly directory: string, public state: SavedState) {
+    this.bundles = new WorkspaceBundles(directory);
     client.on("error", this.disconnected);
     client.on("end", this.disconnected);
   }
@@ -90,50 +93,67 @@ export class PostgresSessionStore implements SessionPersistence {
     await this.verifyFence();
     const id = randomUUID();
     const file = join(this.directory, `${id}.tar`);
-    const workspaceKey = `${this.prefix()}checkpoints/${id}/workspace.tar`;
+    const workspaceKey = `${this.prefix()}checkpoints/${id}/workspace.bundle`;
     const historyKey = `${this.prefix()}checkpoints/${id}/history.jsonl`;
     const uploaded: string[] = [];
     let published = false;
     let publicationAttempted = false;
     try {
       await saveWorkspace(file);
+      const previous = this.state.checkpoint?.id;
+      if (previous && !this.bundles.has(previous)) await this.loadBundles(previous);
+      const parent = previous && this.bundles.has(previous) ? previous : undefined;
+      const bundle = await this.bundles.save(id, file, parent);
+      const bundleHash = await fileHash(bundle);
       const budgets = new Budgets(this.repository.pool);
-      await budgets.storage(this.client, this.state.id, workspaceKey, (await stat(file)).size);
+      await budgets.storage(this.client, this.state.id, workspaceKey, (await stat(bundle)).size);
       await budgets.storage(this.client, this.state.id, historyKey, Buffer.byteLength(history));
       const checkpoint: Checkpoint = { id, reason, createdAt: new Date().toISOString(), workspaceHash: await fileHash(file),
         historyHash: createHash("sha256").update(history).digest("hex") };
-      await this.objects.putFile(workspaceKey, file); uploaded.push(workspaceKey);
+      await this.objects.putFile(workspaceKey, bundle); uploaded.push(workspaceKey);
       await this.objects.putText(historyKey, history); uploaded.push(historyKey);
       this.assertOwned();
       publicationAttempted = true;
       await transaction(this.client, async () => {
         await this.verifyFence();
-        await this.client.query("INSERT INTO checkpoints(id,session_id,reason,workspace_key,history_key,workspace_hash,history_hash,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
-          [id, this.state.id, reason, workspaceKey, historyKey, checkpoint.workspaceHash, checkpoint.historyHash, checkpoint.createdAt]);
+        await this.client.query("INSERT INTO checkpoints(id,session_id,reason,workspace_key,history_key,workspace_hash,history_hash,created_at,parent_id,bundle_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+          [id, this.state.id, reason, workspaceKey, historyKey, checkpoint.workspaceHash, checkpoint.historyHash, checkpoint.createdAt, parent, bundleHash]);
         const changed = await this.client.query("UPDATE sessions SET checkpoint_id=$2,status='ready',updated_at=now() WHERE id=$1 AND status!='deleted' RETURNING id", [this.state.id, id]);
         if (!changed.rowCount) throw new Error("Session was deleted before checkpoint publication.");
       });
       published = true; this.state.checkpoint = checkpoint; return checkpoint;
     } finally {
       await rm(file, { force: true });
+      await rm(join(this.directory, id + ".bundle"), { force: true });
       // A lost COMMIT response is ambiguous: retain the objects rather than risk deleting a published checkpoint.
       if (!published && !publicationAttempted) await this.objects.remove(uploaded).catch(() => {});
     }
   }
-  async committed() {
+  private async loadBundles(id: string) {
+    const chain = await this.client.query(`WITH RECURSIVE chain AS (
+      SELECT id,parent_id,workspace_key,bundle_hash,0 AS depth FROM checkpoints WHERE session_id=$1 AND id=$2 AND bundle_hash IS NOT NULL
+      UNION ALL SELECT c.id,c.parent_id,c.workspace_key,c.bundle_hash,p.depth+1 FROM checkpoints c
+      JOIN chain p ON c.id=p.parent_id WHERE c.session_id=$1
+    ) SELECT * FROM chain ORDER BY depth DESC`, [this.state.id, id]);
+    if (chain.rowCount) await this.bundles.load(chain.rows, (key, file) => this.objects.download(key, file));
+  }
+  async committed(id = this.state.checkpoint?.id) {
     this.assertOwned();
-    if (!this.state.checkpoint) throw new Error("Session has no committed checkpoint.");
-    const id = this.state.checkpoint.id;
+    if (!id) throw new Error("Session has no committed checkpoint.");
     const row = (await this.client.query("SELECT * FROM checkpoints WHERE id=$1 AND session_id=$2", [id, this.state.id])).rows[0];
     if (!row) throw new Error("Checkpoint record is missing.");
     const archive = join(this.directory, `${id}-${randomUUID()}.tar`);
     try {
-      await this.objects.download(row.workspace_key, archive);
+      if (row.bundle_hash) {
+        if (!this.bundles.has(id)) await this.loadBundles(id);
+        await this.bundles.extract(id, archive);
+      } else await this.objects.download(row.workspace_key, archive);
       const history = await this.objects.text(row.history_key);
       if (await fileHash(archive) !== row.workspace_hash || createHash("sha256").update(history).digest("hex") !== row.history_hash) {
         throw new Error("Checkpoint integrity check failed; no files or commands were restored.");
       }
-      return { archive, history, checkpoint: this.state.checkpoint };
+      return { archive, history, checkpoint: { id: row.id, createdAt: row.created_at.toISOString(), reason: row.reason,
+        workspaceHash: row.workspace_hash, historyHash: row.history_hash } };
     } catch (error) { await rm(archive, { force: true }); throw error; }
   }
   async writeRunHistory(history: string) {
