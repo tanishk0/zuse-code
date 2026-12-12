@@ -18,6 +18,8 @@ import { PostgresSessionStore } from "../../src/sessions/postgres-store.js";
 import { DockerSandbox } from "../../src/sandbox/docker.js";
 import { PublishingWorker } from "../../src/publishing/worker.js";
 import { jobSettings } from "../../src/jobs/config.js";
+import { executionReady, workerHealthKey } from "../../src/jobs/health.js";
+import { RunQueue } from "../../src/jobs/queue.js";
 import { reviewFixture } from "../support/review-fixture.js";
 
 test("reviews bind explicit approval to immutable trees and publishing reconciles duplicate/lost outcomes", { timeout: 240000 }, async () => {
@@ -116,7 +118,21 @@ test("reviews bind explicit approval to immutable trees and publishing reconcile
     for (const result of approvals) assert.equal(result.statusCode, 202, result.body);
     assert.equal((await app.inject({ method: "DELETE", url: `/sessions/${session.id}`, headers })).statusCode, 409);
     await checkpoint(session.id, "not in the already approved snapshot");
-    treeSha = review.treeSha; await worker.start(); const done = await publication(plan.id); assert.equal(done.status, "succeeded", done.error);
+    treeSha = review.treeSha;
+    const transport = new RunQueue(repository, jobs);
+    try {
+      const redis = await transport.queue.getBackend().client;
+      await redis.set(workerHealthKey(transport), "test", { PX: 60000 });
+      const run = worker.worker.run.bind(worker.worker);
+      worker.worker.run = async () => { throw new Error("simulated consumer exit"); };
+      await worker.start();
+      await assert.rejects(executionReady(transport, true), /Publishing worker/);
+      worker.worker.run = run;
+      const done = await publication(plan.id);
+      assert.equal(done.status, "succeeded", done.error);
+      await executionReady(transport, true);
+    } finally { await transport.close(); }
+    const done = await service.publishing.get(owner, plan.id);
     assert.equal(prs.length, 1); assert.equal(writes.filter((item) => item.path.endsWith("/git/refs")).length, 1); assert.equal(writes.filter((item) => item.path.endsWith("/pulls")).length, 1);
     const uploadedTree = writes.find((item) => item.path.endsWith("/git/trees"))!.body.tree;
     assert.equal(uploadedTree.some((item: any) => item.path === "later.txt"), false, "Later agent edits must not enter an already approved publication.");

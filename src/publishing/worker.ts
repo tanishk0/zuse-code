@@ -5,6 +5,7 @@ import { HttpError, Repository } from "../db/repository.js";
 import { transaction } from "../db/database.js";
 import type { JobSettings } from "../jobs/config.js";
 import { redisOptions } from "../jobs/config.js";
+import { publishingHealthKey } from "../jobs/health.js";
 import type { GitHubRepositories, RepositorySource } from "../github/repositories.js";
 import type { ReviewService } from "../review/service.js";
 import { canonical, digest } from "../review/digest.js";
@@ -21,15 +22,23 @@ export class PublishingWorker {
       attempts: 10000, backoff: { type: "fixed", delay: 1000 }, removeOnComplete: { age: 86400, count: 1000 }, removeOnFail: { age: 86400 },
     } });
     this.worker = new Worker("publications", (job) => this.execute(String(job.data.id)), { prefix: settings.prefix, connection: redisOptions(settings.redisUrl, true), concurrency: 1, autorun: false });
-    this.queue.on("error", () => {}); this.worker.on("error", () => {});
+    this.queue.on("error", () => console.warn("Publishing queue connection error."));
+    this.worker.on("error", () => console.warn("Publishing worker connection error."));
   }
   async start() {
-    await this.worker.waitUntilReady(); void this.worker.run().catch(() => {}); await this.tick();
-    this.timer = setInterval(() => { void this.tick().catch(() => {}); }, this.settings.pollMs); this.timer.unref(); return this;
+    await this.worker.waitUntilReady(); await this.tick();
+    this.timer = setInterval(() => { void this.tick().catch(() => console.warn("Publishing maintenance failed. Retrying.")); }, this.settings.pollMs);
+    this.timer.unref(); return this;
   }
   async tick() {
     if (this.ticking || this.closing) return; this.ticking = true;
     try {
+      // BullMQ clears isRunning() when its consumer exits. Retry on the next maintenance tick.
+      if (!this.worker.isRunning() && !this.worker.isPaused()) {
+        void this.worker.run().catch(() => {
+          if (!this.closing) console.warn("Publishing consumer stopped. Retrying.");
+        });
+      }
       const pending = await this.repository.pool.query(`SELECT id FROM publications WHERE approved_at IS NOT NULL AND
         ((status='queued' AND (retry_after IS NULL OR retry_after<=now())) OR (status='running' AND lease_expires_at<clock_timestamp())) ORDER BY checked_at NULLS FIRST,created_at LIMIT 16`);
       for (const row of pending.rows) {
@@ -37,6 +46,10 @@ export class PublishingWorker {
         if (previous && ["completed", "failed"].includes(await previous.getState())) await previous.remove();
         await this.queue.add("publish", { id: row.id }, { jobId: row.id });
         await this.repository.pool.query("UPDATE publications SET checked_at=now() WHERE id=$1", [row.id]);
+      }
+      if (this.github && this.worker.isRunning() && !this.worker.isPaused() && !this.closing) {
+        const redis = await this.queue.getBackend().client;
+        await redis.set(publishingHealthKey(this.settings.prefix), "ready", { PX: 15000 });
       }
     } finally { this.ticking = false; }
   }
