@@ -133,9 +133,10 @@ test("budgets remain atomic across clients, durable across restarts and enforced
       await pool.query("DELETE FROM model_requests"); rejectProvider = true;
       const events: unknown[] = [];
       assert.equal(await agent.prompt("Provider throttled.", (event) => events.push(event)), "failed");
-      assert.equal(requests, 3, "An upstream 429 must not trigger unmetered retries.");
+      assert.equal(requests, 5, "An upstream 429 permits two metered retries.");
+      assert.equal((await pool.query("SELECT 1 FROM model_requests WHERE finished_at IS NOT NULL AND charged_tokens=0")).rowCount, 3);
       assert.doesNotMatch(JSON.stringify(events), /upstream-only-secret/);
-      assert.equal((await budgets.usage(owner)).tokens.hourly, 32768);
+      assert.equal((await budgets.usage(owner)).tokens.hourly, 0);
       await pool.query("DELETE FROM model_requests"); rejectProvider = false;
       const oversized = modelGateway(gatewayBudgets, config, run, fence)({
         id: "test", name: "test", api: "openai-completions", provider: "zuse", baseUrl: config.baseUrl,
@@ -143,7 +144,7 @@ test("budgets remain atomic across clients, durable across restarts and enforced
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       }, normalizeContext({ messages: [{ role: "user", content: "x".repeat(100000), timestamp: Date.now() }] }));
       assert.equal((await oversized.result()).stopReason, "error");
-      assert.equal(requests, 3, "Oversized context must fail before reaching the upstream provider.");
+      assert.equal(requests, 5, "Oversized context must fail before reaching the upstream provider.");
       assert.equal((await budgets.usage(owner)).tokens.hourly, 0);
     } finally { agent.dispose(); }
     // Concurrency remains enforced, but historical compute usage and old environment caps cannot reject work.

@@ -4,6 +4,7 @@ import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 export type RunStatus = "completed" | "failed" | "cancelled" | "timed_out" | "waiting_for_user";
 export type AgentEvent =
   | { type: "run.started" }
+  | { type: "model.retry"; text: string }
   | { type: "assistant.delta"; text: string }
   | { type: "tool.started"; id: string; name: string }
   | { type: "tool.output"; id: string; text: string }

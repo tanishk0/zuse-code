@@ -11,6 +11,7 @@ export function quotaSettings(env: NodeJS.ProcessEnv = process.env) {
     requestIdleTimeoutMs: integer("ZUSE_MODEL_IDLE_TIMEOUT_MS", 120000),
     activeRuns: integer("ZUSE_USER_ACTIVE_RUNS", 1), globalRuns: integer("ZUSE_GLOBAL_SANDBOXES", 4),
     savedWorkspaces: integer("ZUSE_SAVED_WORKSPACES", 20), storageBytes: integer("ZUSE_STORAGE_BYTES", 1073741824),
+    retainedCheckpoints: integer("ZUSE_RETAINED_CHECKPOINTS", 20),
     reviewBuilds: integer("ZUSE_REVIEW_HOURLY_LIMIT", 20), publishApprovals: integer("ZUSE_PUBLISH_HOURLY_LIMIT", 20),
     publishRetries: integer("ZUSE_PUBLISH_MAX_RETRIES", 5),
   };

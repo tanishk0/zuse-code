@@ -61,7 +61,7 @@ async function fixture(
     workspace,
     undefined,
     undefined,
-    modelGateway(budgets, config, "run", "fence"),
+    modelGateway(budgets, config, "run", "fence", text => events.push({ type: "model.retry", text })),
   );
   const events: AgentEvent[] = [];
   return {
@@ -123,7 +123,7 @@ test(
     try {
       assert.equal(await h.run(), "timed_out");
       assert.match(JSON.stringify(h.events.at(-1)), /inactivity/);
-      assert.deepEqual(h.charges, [undefined]);
+      assert.deepEqual(h.charges, [undefined, undefined, undefined]);
     } finally {
       await h.close();
     }
@@ -140,6 +140,7 @@ test(
     try {
       assert.equal(await h.run(), "timed_out");
       assert.match(JSON.stringify(h.events), /Kanban/);
+      assert.deepEqual(h.charges, [undefined]);
       assert.match(JSON.stringify(h.events.at(-1)), /inactivity/);
     } finally {
       await h.close();
@@ -219,6 +220,49 @@ test("provider authentication failures explain how to resume without exposing cr
   try {
     assert.equal(await h.run(), "failed");
     assert.match(JSON.stringify(h.events.at(-1)), /Update ZUSE_API_KEY/);
+    assert.equal(h.charges.length, 1);
     assert.ok(!JSON.stringify(h.events).includes("test-upstream-secret"));
   } finally { await h.close(); }
+});
+
+test("throttling and a temporary outage retry only the model call", { timeout: 15000 }, async () => {
+  let calls = 0;
+  const h = await fixture(res => {
+    if (++calls === 1) return res.writeHead(429, { "retry-after": "1" }).end();
+    if (calls === 2) return res.writeHead(503).end();
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    chunk(res, "Recovered", "stop");
+  });
+  try {
+    assert.equal(await h.run(), "completed", JSON.stringify(h.events));
+    assert.deepEqual(h.charges, [0, undefined, 120]);
+    assert.equal(h.events.filter(e => e.type === "model.retry").length, 2);
+    assert.equal(h.events.filter(e => e.type === "assistant.delta").length, 1);
+  } finally { await h.close(); }
+});
+
+test("a silent request can recover before any model output", { timeout: 10000 }, async () => {
+  let calls = 0;
+  const h = await fixture(res => {
+    if (++calls === 1) return;
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    chunk(res, "Recovered", "stop");
+  });
+  try {
+    assert.equal(await h.run(), "completed");
+    assert.deepEqual(h.charges, [undefined, 120]);
+    assert.equal(calls, 2);
+  } finally { await h.close(); }
+});
+
+test("Stop interrupts a provider cooldown", { timeout: 5000 }, async () => {
+  const stop = new AbortController();
+  const h = await fixture(res => res.writeHead(429, { "retry-after": "60" }).end());
+  const timer = setInterval(() => {
+    if (h.events.some(e => e.type === "model.retry")) stop.abort();
+  }, 20);
+  try {
+    assert.equal(await h.run(stop.signal), "cancelled");
+    assert.deepEqual(h.charges, [0]);
+  } finally { clearInterval(timer); await h.close(); }
 });

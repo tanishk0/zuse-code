@@ -5,6 +5,7 @@ export function modelRequest(
 ) {
   const controller = new AbortController();
   let reason: "inactivity" | undefined;
+  let disconnected = false;
   let idle: ReturnType<typeof setTimeout> | undefined;
   const expire = (cause: typeof reason) => {
     reason = cause;
@@ -45,6 +46,7 @@ export function modelRequest(
             stream.enqueue(next.value);
           }
         } catch (error) {
+          disconnected = true;
           clearTimeout(idle);
           stream.error(error);
         }
@@ -67,6 +69,7 @@ export function modelRequest(
     get timeout() {
       return reason;
     },
+    get disconnected() { return disconnected; },
     dispose() {
       clearTimeout(idle);
     },

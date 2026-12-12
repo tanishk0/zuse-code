@@ -9,6 +9,7 @@ import { PostgresSessionStore } from "../sessions/postgres-store.js";
 import { SavedSession } from "../sessions/session.js";
 import { DockerSandbox } from "../sandbox/docker.js";
 import { ObjectStorage } from "../storage/s3.js";
+import { cleanStorage } from "../storage/cleanup.js";
 import { type JobSettings, redisOptions } from "./config.js";
 import { RunQueue } from "./queue.js";
 import { appendFencedEvent, claimRun, finishRun, renewRun } from "./runs.js";
@@ -25,6 +26,8 @@ export class AgentWorker {
   readonly worker: Worker;
   private maintenance?: ReturnType<typeof setInterval>;
   private maintaining = false;
+  private cleanup?: Promise<void>;
+  private nextCleanup = 0;
   private controllers = new Map<string, AbortController>();
   private closing = false;
   private broker?: Promise<void>;
@@ -60,6 +63,12 @@ export class AgentWorker {
     this.maintaining = true;
     try {
       await this.reconcile(); await this.transport.publishOnce();
+      if (!this.cleanup && Date.now() >= this.nextCleanup) {
+        this.nextCleanup = Date.now() + 30000;
+        this.cleanup = cleanStorage(this.repository, this.objects, this.notice)
+          .catch(() => this.notice("Storage maintenance failed. Will retry."))
+          .finally(() => { this.cleanup = undefined; });
+      }
       if (this.worker.isRunning()) await (await this.transport.queue.getBackend().client).set(workerHealthKey(this.transport), this.id, { PX: 15000 });
     }
     finally { this.maintaining = false; }
@@ -152,7 +161,8 @@ export class AgentWorker {
       const trusted = trustedTools(this.repository, id, token, this.web);
       session = await SavedSession.open({ ...selected, apiKey: "gateway-managed" }, row.session_id, {
         store, executionToken: token, beforeTool: () => store.verifyFence(),
-        modelStream: modelGateway(new Budgets(this.repository.pool), selected, id, token),
+        modelStream: modelGateway(new Budgets(this.repository.pool), selected, id, token,
+          text => append({ type: "model.retry", text })),
         trustedTools: trusted.tools, shouldPause: trusted.shouldPause,
       });
       await DockerSandbox.removeSessionContainer(row.session_id); // Clean a legacy, unleased workspace only under its session lock.
@@ -190,6 +200,7 @@ export class AgentWorker {
     await this.worker.close();
     await this.broker;
     while (this.maintaining) await new Promise((accept) => setTimeout(accept, 25));
+    await this.cleanup;
     await this.transport.close();
   }
 }
