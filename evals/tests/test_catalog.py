@@ -3,13 +3,14 @@ import re
 import unittest
 from collections import Counter
 
-from zuse_harbor.curated import CATALOG, SOURCES, load_catalog
+from zuse_harbor.curated import CATALOG, SOURCES, QUIXBUGS_GRADER_VERSION, load_catalog
 
 
 @unittest.skipUnless(CATALOG.exists(), "Collection has not finished yet")
 class Catalog(unittest.TestCase):
     def test_frozen_set_has_sixty_unique_qualified_tasks(self):
         catalog = load_catalog()
+        self.assertEqual(catalog["grader_versions"]["quixbugs"], QUIXBUGS_GRADER_VERSION)
         rows = catalog["tasks"]
         self.assertEqual(catalog["task_count"], 60)
         self.assertEqual(len(rows), 60)

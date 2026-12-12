@@ -1,0 +1,52 @@
+{
+  "benchmarks": [
+    {
+      "name": "humanevalfix",
+      "adapter": "curated-v1",
+      "dataset": {}
+    },
+    {
+      "name": "quixbugs",
+      "adapter": "curated-v1",
+      "dataset": {}
+    },
+    {
+      "name": "swe-bench-lite",
+      "adapter": "swebench-lite",
+      "task_catalog": "harness-v1",
+      "task_ids": [
+        "astropy__astropy-12907",
+        "astropy__astropy-14995",
+        "django__django-11019",
+        "django__django-12700",
+        "django__django-12915",
+        "django__django-13158",
+        "django__django-16400",
+        "django__django-16910",
+        "matplotlib__matplotlib-23299",
+        "matplotlib__matplotlib-25332",
+        "mwaskom__seaborn-3407",
+        "pallets__flask-4992",
+        "pallets__flask-5063",
+        "psf__requests-3362",
+        "pydata__xarray-3364",
+        "pydata__xarray-4094",
+        "pylint-dev__pylint-6506",
+        "pylint-dev__pylint-7114",
+        "pytest-dev__pytest-11148",
+        "pytest-dev__pytest-7220",
+        "pytest-dev__pytest-8365",
+        "scikit-learn__scikit-learn-12471",
+        "scikit-learn__scikit-learn-13142",
+        "scikit-learn__scikit-learn-14092",
+        "scikit-learn__scikit-learn-25570",
+        "sphinx-doc__sphinx-10325",
+        "sphinx-doc__sphinx-11445",
+        "sphinx-doc__sphinx-8721",
+        "sympy__sympy-12481",
+        "sympy__sympy-17630"
+      ],
+      "dataset": {}
+    }
+  ]
+}

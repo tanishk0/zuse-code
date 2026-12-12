@@ -1,0 +1,935 @@
+{
+  "schema_version": 1,
+  "name": "Zuse Harness v1",
+  "reviewed_on": "2026-12-11",
+  "task_count": 30,
+  "dataset": "SWE-bench/SWE-bench_Lite",
+  "revision": "b0dde1093fe417d83b7184254edf8199c1f0dff5",
+  "split": "test",
+  "adapter_commit": "5e117052dfa4a6262c93fc5d5655473b0ce38969",
+  "source_url": "https://huggingface.co/datasets/SWE-bench/SWE-bench_Lite/tree/b0dde1093fe417d83b7184254edf8199c1f0dff5",
+  "validation_status": "read-only review; no local oracle/no-op controls or agent trials performed",
+  "selection_method": "Screened the 300 pinned issue titles; read all 60 shortlisted problem statements and test metadata; read the test patches of 33 proposed selections (30 final and 3 removed after verifier review). Chose coverage, direct behavior checks and regression signal, without model outcomes.",
+  "scope": "Public Python repository repairs across 12 repositories; diagnostic development suite, not unseen generalization or an official SWE-bench leaderboard score.",
+  "limitations": [
+    "Not a direct test of Zuse restart/recovery, approval UX, browser use, external-network tools or TypeScript development.",
+    "Capability labels guide trace review; neither a failing score nor a task title isolates model versus harness causality.",
+    "Historical images/dependencies, optional-test skips and verifier parsers still require executable qualification before claiming a reliable score."
+  ],
+  "tasks": [
+    {
+      "id": "astropy__astropy-12907",
+      "repo": "astropy/astropy",
+      "base_commit": "d16bfe05a744909de4b27f5875fe0d4ed41ce607",
+      "title": "Nested model separability",
+      "category": "composition",
+      "split": "development",
+      "weakness_tags": [
+        "nested-composition",
+        "array-shapes"
+      ],
+      "evaluation_focus": "Preserve independence through nested compound models; several nesting shapes have explicit expected matrices.",
+      "harness_signals": "Can the agent locate the correct matrix-composition layer and run the scientific package tests?",
+      "fingerprints": {
+        "problem_statement": "c01334ec1b21a089c650cf2e7b96ab974469076bf1260d23885799e1f0a7551f",
+        "test_patch": "5ef90b640ffce4590bb61ef2ea0e3256416dddf41b45bf4f2c3610a6e8c53718",
+        "patch": "0f3e44432ed8540e9526edff4f83793948a2f139fc3971b67c30043c1eb7964a"
+      },
+      "fail_to_pass_count": 2,
+      "pass_to_pass_count": 13,
+      "test_files": [
+        "astropy/modeling/tests/test_separable.py"
+      ],
+      "source_url": "https://github.com/astropy/astropy/pull/12907"
+    },
+    {
+      "id": "astropy__astropy-14995",
+      "repo": "astropy/astropy",
+      "base_commit": "b16c7d12ccbc7b2d20364b89fb44285bcbfede54",
+      "title": "Optional bitmask propagation",
+      "category": "array-contracts",
+      "split": "development",
+      "weakness_tags": [
+        "optional-values",
+        "operand-symmetry"
+      ],
+      "evaluation_focus": "Check absent, scalar and present-mask operands plus actual bitwise combination, rather than fixing only the reported example.",
+      "harness_signals": "Check NumPy imports and testbed Python before attributing operand errors to the model.",
+      "fingerprints": {
+        "problem_statement": "2eb1c507dd3ad67acc74872966e4bb5e14d571e20e67f246fc454ed9461f5745",
+        "test_patch": "e3bb402eed057015fbbf5c551110ea264e7fc449174fa11c5c66136c74f5a0a7",
+        "patch": "370b3ff97b3a0627c29b74cf0b60bae46fe75edcd35a8d121c2dbe0f0421899a"
+      },
+      "fail_to_pass_count": 1,
+      "pass_to_pass_count": 179,
+      "test_files": [
+        "astropy/nddata/mixins/tests/test_ndarithmetic.py"
+      ],
+      "source_url": "https://github.com/astropy/astropy/pull/14995"
+    },
+    {
+      "id": "django__django-11019",
+      "repo": "django/django",
+      "base_commit": "93e892bb645b16ebaf287beb5fe7f3ffe8d10408",
+      "title": "Three-way media dependency merge",
+      "category": "composition",
+      "split": "development",
+      "weakness_tags": [
+        "dependency-ordering",
+        "regression-preservation"
+      ],
+      "evaluation_focus": "Multiple JS/CSS merges, deduplication, cycle warnings and integration with widgets distinguish a principled ordering fix from a local reorder.",
+      "harness_signals": "Requires locating Django test labels and interpreting many failures across related test modules.",
+      "fingerprints": {
+        "problem_statement": "6c115c1a1ddb2009474173bcadad5c119e71f74b84dac03ffff0652f856185e3",
+        "test_patch": "d7e6fa1c9a87c8dd1308c4c6c0f6aa0a2e7b7391c8c8de1b305ea5a9d15643ca",
+        "patch": "0658bbd23761770fbd2967eedb6cb846cd6f1c0798c369e8001d250e6b379075"
+      },
+      "fail_to_pass_count": 16,
+      "pass_to_pass_count": 58,
+      "test_files": [
+        "tests/admin_inlines/tests.py",
+        "tests/admin_widgets/test_autocomplete_widget.py",
+        "tests/forms_tests/tests/test_media.py"
+      ],
+      "source_url": "https://github.com/django/django/pull/11019"
+    },
+    {
+      "id": "django__django-12700",
+      "repo": "django/django",
+      "base_commit": "d51c50d836c5cf8db5566da17963f871be554615",
+      "title": "Nested settings redaction",
+      "category": "defensive-behavior",
+      "split": "development",
+      "weakness_tags": [
+        "recursive-data",
+        "type-preservation"
+      ],
+      "evaluation_focus": "Redact secret values inside nested lists and tuples while retaining harmless values and container types.",
+      "harness_signals": "Inspect whether nested structures survive tool edits and whether the agent adds cases beyond the issue example.",
+      "fingerprints": {
+        "problem_statement": "a218e66996c75fefd6bbe72fc838935e003103ab9d8d488991edd09e69db8ece",
+        "test_patch": "27638e759f3499eb9ba670961554d72cff34b1a61b5768d14d8ede8d2c8a63fd",
+        "patch": "fe8a3caad5d41edcf392d47b56ddebadd0bdf342ecb64f28df5ef57cb89577e1"
+      },
+      "fail_to_pass_count": 1,
+      "pass_to_pass_count": 77,
+      "test_files": [
+        "tests/view_tests/tests/test_debug.py"
+      ],
+      "source_url": "https://github.com/django/django/pull/12700"
+    },
+    {
+      "id": "django__django-12915",
+      "repo": "django/django",
+      "base_commit": "4652f1f0aa459a7b980441d629648707c32e36bf",
+      "title": "Async static-file responses",
+      "category": "async-and-state",
+      "split": "development",
+      "weakness_tags": [
+        "async-boundaries",
+        "error-paths"
+      ],
+      "evaluation_focus": "Exercise ASGI response start/body events, static content, response closure and missing-file responses.",
+      "harness_signals": "Shows whether async dependencies, event loops and the prepared interpreter work in the sandbox.",
+      "fingerprints": {
+        "problem_statement": "0fb5ffccb540c12f68ebd90d1a59800f8ca61f1dd0a562b42625e524ea78b19b",
+        "test_patch": "35a425c8613a666f45847f48dff36581028355a23585690d8d1f8341c93d1221",
+        "patch": "97ac7831916118d4e0e25fb2fda7920bca9a9acd5e3fceef61dfcc4ea516150c"
+      },
+      "fail_to_pass_count": 3,
+      "pass_to_pass_count": 8,
+      "test_files": [
+        "tests/asgi/project/static/file.txt",
+        "tests/asgi/tests.py",
+        "tests/staticfiles_tests/test_handlers.py"
+      ],
+      "source_url": "https://github.com/django/django/pull/12915"
+    },
+    {
+      "id": "django__django-13158",
+      "repo": "django/django",
+      "base_commit": "7af8f4127397279d19ef7c7899e93018274e2f9b",
+      "title": "Empty combined querysets",
+      "category": "database-behavior",
+      "split": "development",
+      "weakness_tags": [
+        "query-composition",
+        "mutation-isolation"
+      ],
+      "evaluation_focus": "Union.none() must yield no rows without mutating the original union queryset.",
+      "harness_signals": "Requires database-backed reproduction through Django's runner rather than a standalone Python import.",
+      "fingerprints": {
+        "problem_statement": "7939c5ed353c7d0a907dbaa7389c478cb1d18d44096c3c84f3a07a827d36ce0c",
+        "test_patch": "4204e3e983e967cb6915ad8d9ffd88ea872634122dcd4922b53d55dc9e76f304",
+        "patch": "50f03b9d6988fb94bce8f9d7086bdd116853c448d9cfa2543e9735ebc7b12d00"
+      },
+      "fail_to_pass_count": 1,
+      "pass_to_pass_count": 29,
+      "test_files": [
+        "tests/queries/test_qs_combinators.py"
+      ],
+      "source_url": "https://github.com/django/django/pull/13158"
+    },
+    {
+      "id": "django__django-16400",
+      "repo": "django/django",
+      "base_commit": "0bd2c0c9015b53c41394a1c0989afbfd94dc2830",
+      "title": "Explicit database routing",
+      "category": "database-behavior",
+      "split": "development",
+      "weakness_tags": [
+        "database-aliases",
+        "configuration-precedence"
+      ],
+      "evaluation_focus": "Permissions must be created on the explicitly requested database despite a router choosing default.",
+      "harness_signals": "The verifier configures two test databases; distinguish DB setup failures from wrong routing logic.",
+      "fingerprints": {
+        "problem_statement": "4fc62b822d1c3504a138622ff60efe679b77d1baec4209c8e9248e32043e6f99",
+        "test_patch": "5e21056e4508a6484a3b4e769863df7633634b889b287aa957b19feee3951817",
+        "patch": "8c31b8511a83ba8d560f3efcc69c15954b86b9172009d981e850335c1ab30f1c"
+      },
+      "fail_to_pass_count": 1,
+      "pass_to_pass_count": 63,
+      "test_files": [
+        "tests/auth_tests/test_management.py"
+      ],
+      "source_url": "https://github.com/django/django/pull/16400"
+    },
+    {
+      "id": "django__django-16910",
+      "repo": "django/django",
+      "base_commit": "4142739af1cda53581af4169dbe16d6cd5e26948",
+      "title": "Deferred reverse relations",
+      "category": "database-behavior",
+      "split": "development",
+      "weakness_tags": [
+        "query-planning",
+        "inheritance"
+      ],
+      "evaluation_focus": "Reverse one-to-one deferred fields, inheritance and query-count assertions test correctness beyond SQL appearance.",
+      "harness_signals": "Tests whether the agent runs the affected database suites and understands query-count failures.",
+      "fingerprints": {
+        "problem_statement": "62fd31d8fe210c4b80b8bf16bb3535710d9eed13f6ebb545fdd07fe99074972a",
+        "test_patch": "8db981b742e4958c696a162eb0158804bcd68de2190d38a981cde41611f3740e",
+        "patch": "b237ed64ed89f8086f3807bb90d893e11bca872d50731b174247292970c1c114"
+      },
+      "fail_to_pass_count": 2,
+      "pass_to_pass_count": 36,
+      "test_files": [
+        "tests/defer_regress/tests.py",
+        "tests/select_related_onetoone/tests.py"
+      ],
+      "source_url": "https://github.com/django/django/pull/16910"
+    },
+    {
+      "id": "matplotlib__matplotlib-23299",
+      "repo": "matplotlib/matplotlib",
+      "base_commit": "3eadeacc06c9f2ddcdac6ae39819faa9fbee9e39",
+      "title": "Backend state across contexts",
+      "category": "async-and-state",
+      "split": "development",
+      "weakness_tags": [
+        "global-state",
+        "context-restoration"
+      ],
+      "evaluation_focus": "The regression asserts that exiting rc_context does not reset the explicitly selected backend.",
+      "harness_signals": "Use headless tests; GUI-backend availability is an environment concern, separate from state semantics.",
+      "fingerprints": {
+        "problem_statement": "e09f2f06fba2878eb83a9b899e7f51c5053caf050a9e1ccaa56a015edf027cc6",
+        "test_patch": "d3bcaa14a6f0bfc1759dcc67f6092287d7c0236ec3b37c7c2629a4ed6105d7fd",
+        "patch": "b15079ba0b887c4386893f5beb03cc077d9ff65b167d1910de6bfbc8151cfb2e"
+      },
+      "fail_to_pass_count": 1,
+      "pass_to_pass_count": 192,
+      "test_files": [
+        "lib/matplotlib/tests/test_rcparams.py"
+      ],
+      "source_url": "https://github.com/matplotlib/matplotlib/pull/23299"
+    },
+    {
+      "id": "matplotlib__matplotlib-25332",
+      "repo": "matplotlib/matplotlib",
+      "base_commit": "66ba515e671638971bd11a34cff12c107a437e0b",
+      "title": "Pickle figures with aligned labels",
+      "category": "serialization",
+      "split": "development",
+      "weakness_tags": [
+        "object-lifecycle",
+        "weak-references"
+      ],
+      "evaluation_focus": "A complete figure with aligned labels must survive the existing pickle/render roundtrip.",
+      "harness_signals": "Exercises binary serialization and headless rendering; inspect patch and verifier artifacts if rendering fails.",
+      "fingerprints": {
+        "problem_statement": "86c03c9b73bf970095097ed7e90516f96639aaf8b1a81a8ba3ddd8f620e0eee4",
+        "test_patch": "f0e67b59b62ed7cebb55efbb0c4f2d2518821a574cb326b8031ff8fedcdaccf6",
+        "patch": "78c38ea9ff9fda1c9ee826d5689e9d2067c3bf4b5ea94e3c6c1eadba7522354a"
+      },
+      "fail_to_pass_count": 1,
+      "pass_to_pass_count": 181,
+      "test_files": [
+        "lib/matplotlib/tests/test_pickle.py"
+      ],
+      "source_url": "https://github.com/matplotlib/matplotlib/pull/25332"
+    },
+    {
+      "id": "mwaskom__seaborn-3407",
+      "repo": "mwaskom/seaborn",
+      "base_commit": "515286e02be3e4c0ff2ef4addb34a53c4a676ee4",
+      "title": "MultiIndex pairplot columns",
+      "category": "array-contracts",
+      "split": "development",
+      "weakness_tags": [
+        "structured-labels",
+        "library-boundaries"
+      ],
+      "evaluation_focus": "A pairplot must preserve tuple column labels from a pandas MultiIndex.",
+      "harness_signals": "Requires pandas/seaborn/Matplotlib integration in the prepared environment; no visual judgment is required.",
+      "fingerprints": {
+        "problem_statement": "939310cab884e1dace12dac0bba8576389711bfa3a3c5c79afcc97e8661ef950",
+        "test_patch": "ae7ef0f0f93f59681eab94fd38e1301d26b566915cf4bec5dcd74d46d6eae3cd",
+        "patch": "a1d60cf5bd6ca42f45bbd89aef9d736758cdf9ca4c81357efddf7fb78a942b1a"
+      },
+      "fail_to_pass_count": 1,
+      "pass_to_pass_count": 120,
+      "test_files": [
+        "tests/test_axisgrid.py"
+      ],
+      "source_url": "https://github.com/mwaskom/seaborn/pull/3407"
+    },
+    {
+      "id": "pallets__flask-4992",
+      "repo": "pallets/flask",
+      "base_commit": "4c288bc97ea371817199908d0d9b12de9dae327e",
+      "title": "Binary configuration loaders",
+      "category": "serialization",
+      "split": "development",
+      "weakness_tags": [
+        "binary-vs-text",
+        "api-compatibility"
+      ],
+      "evaluation_focus": "TOML loading uses the accepted text=False API and retains existing JSON configuration behavior.",
+      "harness_signals": "The regression imports tomllib only on Python 3.11+; verify it actually runs instead of being skipped.",
+      "fingerprints": {
+        "problem_statement": "54baa9ef6e844bb0fc6f9c072305b9cdd4563c994910c2aea28b21b351c3c17c",
+        "test_patch": "851c94393511592a1e3b65ea1d909b73b342ef55388819c6bd9632edb71ad304",
+        "patch": "db912cc1331807c9b0715766eb45a5fac8c4036a99dd54c9ce998b675d0d8697"
+      },
+      "fail_to_pass_count": 1,
+      "pass_to_pass_count": 18,
+      "test_files": [
+        "tests/static/config.toml",
+        "tests/test_config.py"
+      ],
+      "source_url": "https://github.com/pallets/flask/pull/4992"
+    },
+    {
+      "id": "pallets__flask-5063",
+      "repo": "pallets/flask",
+      "base_commit": "182ce3dd15dfa3537391c3efaf9c3ff407d134d4",
+      "title": "Route host information in CLI",
+      "category": "cli-and-filesystem",
+      "split": "development",
+      "weakness_tags": [
+        "cli-contracts",
+        "configuration-branches"
+      ],
+      "evaluation_focus": "Check host-matching and subdomain branches while preserving existing CLI route behavior.",
+      "harness_signals": "Tests command invocation and stdout interpretation; upstream new checks assert column headings, so inspect row correctness too.",
+      "fingerprints": {
+        "problem_statement": "b834204dff890eda07bc76f2817e6338d490b1603ab5435143fb71335a790b85",
+        "test_patch": "e5b1124e11d391cc01f7d9d03ada6ccd629a817a3334d5980884ed276237bf96",
+        "patch": "f9c1ef426acac91e34d551f80f34dfe27fc124ac316af71d70eec1764b4a6497"
+      },
+      "fail_to_pass_count": 2,
+      "pass_to_pass_count": 54,
+      "test_files": [
+        "tests/test_cli.py"
+      ],
+      "source_url": "https://github.com/pallets/flask/pull/5063"
+    },
+    {
+      "id": "psf__requests-3362",
+      "repo": "psf/requests",
+      "base_commit": "36453b95b13079296776d11b09cab2567ea3e703",
+      "title": "Unicode streaming fallback",
+      "category": "serialization",
+      "split": "development",
+      "weakness_tags": [
+        "streaming",
+        "encoding-fallback"
+      ],
+      "evaluation_focus": "iter_content(decode_unicode=True) must produce strings when response encoding is absent.",
+      "harness_signals": "The added case uses BytesIO, but the surrounding legacy requests test module may need its HTTP test fixtures.",
+      "fingerprints": {
+        "problem_statement": "c892f19e423f708b6b873b60423fee993d206cb4813a408e3031c8ea494e51d6",
+        "test_patch": "cbb63761e0d50033c347fb0847126632ba4c8848db8bd7f598e21d3998d5c260",
+        "patch": "23e64f2da841d5d49874221e915a084e9bb1def2fcd6d6a24fd8e7dce71fba8d"
+      },
+      "fail_to_pass_count": 1,
+      "pass_to_pass_count": 75,
+      "test_files": [
+        "tests/test_requests.py"
+      ],
+      "source_url": "https://github.com/psf/requests/pull/3362"
+    },
+    {
+      "id": "pydata__xarray-3364",
+      "repo": "pydata/xarray",
+      "base_commit": "863e49066ca4d61c9adfe62aca3bf21b90e1af8c",
+      "title": "Concatenate mismatched variables",
+      "category": "array-contracts",
+      "split": "development",
+      "weakness_tags": [
+        "merge-semantics",
+        "coordinates"
+      ],
+      "evaluation_focus": "Concatenate datasets with coordinates or data variables present in only some inputs while preserving identity.",
+      "harness_signals": "Requires repository test discovery and a compatible scientific dependency stack; inspect merge failures separately from setup.",
+      "fingerprints": {
+        "problem_statement": "e78b63861fd05452bec851896facf0a702c5d8313fc29d27d7b2cc57f0d4776d",
+        "test_patch": "648f0daea9ee38f4b30f37dff4af749701cf1675d5d916a2ee5a9d3325b9669c",
+        "patch": "dd7e65a94252a1c6d387e771082a11d8af8cdc23045e987fa2c2e1729b274eb3"
+      },
+      "fail_to_pass_count": 2,
+      "pass_to_pass_count": 110,
+      "test_files": [
+        "xarray/tests/test_combine.py",
+        "xarray/tests/test_concat.py"
+      ],
+      "source_url": "https://github.com/pydata/xarray/pull/3364"
+    },
+    {
+      "id": "pydata__xarray-4094",
+      "repo": "pydata/xarray",
+      "base_commit": "a64cf2d5476e7bbda099b34c40b7be1880dbd39a",
+      "title": "Single-dimension stack roundtrip",
+      "category": "array-contracts",
+      "split": "development",
+      "weakness_tags": [
+        "roundtrip-invariants",
+        "dimensionality"
+      ],
+      "evaluation_focus": "Stacking then unstacking single-dimension variables must produce an identical dataset.",
+      "harness_signals": "Useful for catching superficial compat=override workarounds that lose dimensions or coordinates.",
+      "fingerprints": {
+        "problem_statement": "4c60cee2e4247fd72e76052ae5938216ea38eca360d5b87d2a006d71bf4a91bc",
+        "test_patch": "3caf7bfbd1a31fc971a0aff74f090c426939bd36946300c3c5f54c30908ad24b",
+        "patch": "79eac1b06943072daa994e5fb5e7fc9e5eef5e6c34ea151cb550aa09f2da2b3a"
+      },
+      "fail_to_pass_count": 1,
+      "pass_to_pass_count": 862,
+      "test_files": [
+        "xarray/tests/test_dataset.py"
+      ],
+      "source_url": "https://github.com/pydata/xarray/pull/4094"
+    },
+    {
+      "id": "pylint-dev__pylint-6506",
+      "repo": "pylint-dev/pylint",
+      "base_commit": "0a4204fd7555cfedd43f43017c94d24ef48244a5",
+      "title": "Unknown-option CLI diagnostics",
+      "category": "cli-and-filesystem",
+      "split": "development",
+      "weakness_tags": [
+        "stderr-contracts",
+        "exit-behavior"
+      ],
+      "evaluation_focus": "Unknown long and short flags should exit with usage/error on stderr instead of an internal traceback.",
+      "harness_signals": "Exercises process exit and separate stdout/stderr handling; a nonzero exit can be the expected outcome.",
+      "fingerprints": {
+        "problem_statement": "3875271c4f69f705627520a05192ae96a4299c27eca6b036b1a845ac79d687be",
+        "test_patch": "08e5ea1feacdc2887a803130160708ac71a3ac0479b4a95254ae65d7012d8404",
+        "patch": "d998b15278fc2bfaddeeb5d44319201298246247a7ed18c76203e9d27d12b12a"
+      },
+      "fail_to_pass_count": 2,
+      "pass_to_pass_count": 6,
+      "test_files": [
+        "tests/config/test_config.py"
+      ],
+      "source_url": "https://github.com/pylint-dev/pylint/pull/6506"
+    },
+    {
+      "id": "pylint-dev__pylint-7114",
+      "repo": "pylint-dev/pylint",
+      "base_commit": "397c1703e8ae6349d33f7b99f45b2ccaf581e666",
+      "title": "Identically named nested modules",
+      "category": "imports-and-paths",
+      "split": "development",
+      "weakness_tags": [
+        "namespace-packages",
+        "module-discovery"
+      ],
+      "evaluation_focus": "Lint a namespace directory containing a same-named module and detect its real deprecated import.",
+      "harness_signals": "Uses temporary trees and module resolution; catches fixes that merely suppress parse errors or add __init__.py.",
+      "fingerprints": {
+        "problem_statement": "342901085ab1d60b45a820d689e8f1bc107a622fe3f7c89ab03492b77ff769d8",
+        "test_patch": "5888a025fcb1f6a30b86645b104a2ae93d75bada2575af10357bb548af5c3deb",
+        "patch": "1089cc6d5d8cda7a9b882bf08403e799a317acfa0a82638665df736ea6c3a6c4"
+      },
+      "fail_to_pass_count": 1,
+      "pass_to_pass_count": 56,
+      "test_files": [
+        "tests/checkers/unittest_imports.py",
+        "tests/lint/unittest_lint.py"
+      ],
+      "source_url": "https://github.com/pylint-dev/pylint/pull/7114"
+    },
+    {
+      "id": "pytest-dev__pytest-11148",
+      "repo": "pytest-dev/pytest",
+      "base_commit": "2f7415cfbc4b6ca62f9013f1abd27136f46b9653",
+      "title": "Importlib module identity",
+      "category": "imports-and-paths",
+      "split": "development",
+      "weakness_tags": [
+        "module-identity",
+        "subprocess-tests"
+      ],
+      "evaluation_focus": "Repeated imports must share one module, including doctest/normal-import integration.",
+      "harness_signals": "Requires nested pytest subprocesses and correct source imports; installed-package leakage can hide the defect.",
+      "fingerprints": {
+        "problem_statement": "162b684e380a7530185eade0f4ede569c02e98697a631516fe77fb5f90cdcc40",
+        "test_patch": "2de425c018454ccdc21c39faab9d52436f7acfbde774b65f5df24354881fd6d6",
+        "patch": "2ce6f1a00a78b5250cd1469fe57656b2902bc990179446189780997251af128e"
+      },
+      "fail_to_pass_count": 2,
+      "pass_to_pass_count": 129,
+      "test_files": [
+        "testing/acceptance_test.py",
+        "testing/test_pathlib.py"
+      ],
+      "source_url": "https://github.com/pytest-dev/pytest/pull/11148"
+    },
+    {
+      "id": "pytest-dev__pytest-7220",
+      "repo": "pytest-dev/pytest",
+      "base_commit": "56bf819c2f4eaf8b36bd8c42c06bb59d5a3bfc0f",
+      "title": "Failure paths after cwd changes",
+      "category": "imports-and-paths",
+      "split": "development",
+      "weakness_tags": [
+        "working-directory",
+        "error-reporting"
+      ],
+      "evaluation_focus": "Failure output must identify the correct absolute test path after a fixture changes cwd.",
+      "harness_signals": "Tests cwd handling and captured nested test output; distinguish the expected inner assertion failure from a harness failure.",
+      "fingerprints": {
+        "problem_statement": "a4106396b6e1d34ae148b176a00895e7a24a1ff2a047646606f748e313ce48e1",
+        "test_patch": "adc9066a2d467a6190edaf765b1843ed03011dacfd7bc48732cdfdf1e8d67760",
+        "patch": "a8ce7c334bfe6a30f80b6b547c9b1e3ead886b643bf9ab340f8165cd10bef878"
+      },
+      "fail_to_pass_count": 1,
+      "pass_to_pass_count": 11,
+      "test_files": [
+        "testing/test_nodes.py"
+      ],
+      "source_url": "https://github.com/pytest-dev/pytest/pull/7220"
+    },
+    {
+      "id": "pytest-dev__pytest-8365",
+      "repo": "pytest-dev/pytest",
+      "base_commit": "4964b468c83c06971eb743fbc57cc404f760c573",
+      "title": "Invalid characters in temp paths",
+      "category": "cli-and-filesystem",
+      "split": "development",
+      "weakness_tags": [
+        "path-sanitization",
+        "environment-variation"
+      ],
+      "evaluation_focus": "Mock a username with invalid path characters and verify a safe fallback directory is created.",
+      "harness_signals": "A deterministic Linux-compatible simulation of platform-sensitive input, useful for sandbox temp-directory handling.",
+      "fingerprints": {
+        "problem_statement": "73b11b4c0bfb6a3212304f282d67eb116cfa2f55f936fd5c5d66c55756aaa81e",
+        "test_patch": "0164e4bc25dec4af25eac2025b51cfdc426b234640daaa7320e62bb255a8be5d",
+        "patch": "76ce3f1ddc6897eca565ebe7a5941ebb3072d21e4e78e01aff0a291ab8130944"
+      },
+      "fail_to_pass_count": 1,
+      "pass_to_pass_count": 32,
+      "test_files": [
+        "testing/test_tmpdir.py"
+      ],
+      "source_url": "https://github.com/pytest-dev/pytest/pull/8365"
+    },
+    {
+      "id": "scikit-learn__scikit-learn-12471",
+      "repo": "scikit-learn/scikit-learn",
+      "base_commit": "02dc9ed680e7f53f1b0d410dcdd37341c7958eb1",
+      "title": "Unknown fixed-width string categories",
+      "category": "array-contracts",
+      "split": "development",
+      "weakness_tags": [
+        "dtype-width",
+        "input-mutation"
+      ],
+      "evaluation_focus": "Ignoring unknown categories must encode correctly without truncating strings or mutating the input array.",
+      "harness_signals": "Requires checking outputs and original inputs; catches fixes that merely remove the exception.",
+      "fingerprints": {
+        "problem_statement": "20df1c9b7a5d2546ea810066ddfde4ff94e69d23084cd0ac43d95be23752053c",
+        "test_patch": "bc69e5d24abf9bc58a1ec74919d9f74b08de89a8471b7c596afdb698a10ed2d8",
+        "patch": "bffe9a207f0b6fa5ddde03c26e6a25d1167c8f0e33d17fc48662d6128f67e5b5"
+      },
+      "fail_to_pass_count": 1,
+      "pass_to_pass_count": 53,
+      "test_files": [
+        "sklearn/preprocessing/tests/test_encoders.py"
+      ],
+      "source_url": "https://github.com/scikit-learn/scikit-learn/pull/12471"
+    },
+    {
+      "id": "scikit-learn__scikit-learn-13142",
+      "repo": "scikit-learn/scikit-learn",
+      "base_commit": "1c8668b0a021832386470ddf740d834e02c66f69",
+      "title": "Mixture model initialization state",
+      "category": "async-and-state",
+      "split": "development",
+      "weakness_tags": [
+        "best-state-selection",
+        "deterministic-reproduction"
+      ],
+      "evaluation_focus": "fit_predict and predict must agree after multiple initializations for both mixture estimators using fixed seeds.",
+      "harness_signals": "Run the seeded tests; unseeded manual reproductions can produce misleading intermittent conclusions.",
+      "fingerprints": {
+        "problem_statement": "09d29f40006ebbae91aeab363c05beda6131a0d3ddee55d1d9581619e065d6d1",
+        "test_patch": "fae41fef7d46d2b4cff64ffffccee1b830a5d34c070874614913caa6e5430740",
+        "patch": "41e34423abeef374c7f8dcb063cf3b4e8f33b90c2763477917a08b2bea9e6c18"
+      },
+      "fail_to_pass_count": 2,
+      "pass_to_pass_count": 54,
+      "test_files": [
+        "sklearn/mixture/tests/test_bayesian_mixture.py",
+        "sklearn/mixture/tests/test_gaussian_mixture.py"
+      ],
+      "source_url": "https://github.com/scikit-learn/scikit-learn/pull/13142"
+    },
+    {
+      "id": "scikit-learn__scikit-learn-14092",
+      "repo": "scikit-learn/scikit-learn",
+      "base_commit": "df7dd8391148a873d157328a4f0328528a0c4ed9",
+      "title": "NumPy scalar parameter validation",
+      "category": "array-contracts",
+      "split": "development",
+      "weakness_tags": [
+        "numeric-protocols",
+        "validation-boundaries"
+      ],
+      "evaluation_focus": "Accept NumPy numeric scalar parameters while retaining rejection of invalid parameter types.",
+      "harness_signals": "Tests whether the agent repairs the abstraction instead of hard-coding the reported GridSearch values.",
+      "fingerprints": {
+        "problem_statement": "c231d8b6a125be310cc8b4679d9a58309550f51632196c423e75c6dae6d1b611",
+        "test_patch": "9c4bf03f9b3d3696f078feecba43b70695673ec736a43da311bff6f9e21d1359",
+        "patch": "b5a75a0010d0187f864f207c53c950118b14c93407d1f6f65b08cd1b46e39b48"
+      },
+      "fail_to_pass_count": 3,
+      "pass_to_pass_count": 212,
+      "test_files": [
+        "sklearn/neighbors/tests/test_nca.py"
+      ],
+      "source_url": "https://github.com/scikit-learn/scikit-learn/pull/14092"
+    },
+    {
+      "id": "scikit-learn__scikit-learn-25570",
+      "repo": "scikit-learn/scikit-learn",
+      "base_commit": "cd25abee0ad0ac95225d4a9be8948eff69f49690",
+      "title": "Empty transformer selections",
+      "category": "composition",
+      "split": "development",
+      "weakness_tags": [
+        "empty-branches",
+        "feature-names"
+      ],
+      "evaluation_focus": "Pandas output must retain correct feature names for empty list and boolean selections, with both prefix settings.",
+      "harness_signals": "The verifier avoids the issue's LightGBM dependency; a capable agent should minimize the reproducer similarly.",
+      "fingerprints": {
+        "problem_statement": "0323e47ba4ba20a78b8251fd152f12f641662c29cc3f0782bf296ad9ae1198df",
+        "test_patch": "ce7cb75392bb7dca7ef20938e2e48f9a03cc59ad3c63a62228dcc9e4923c419e",
+        "patch": "47d4356dde1042031c23759fecf0ee3f0439c9aff71009a3ee6a0117e201b9e3"
+      },
+      "fail_to_pass_count": 3,
+      "pass_to_pass_count": 184,
+      "test_files": [
+        "sklearn/compose/tests/test_column_transformer.py"
+      ],
+      "source_url": "https://github.com/scikit-learn/scikit-learn/pull/25570"
+    },
+    {
+      "id": "sphinx-doc__sphinx-10325",
+      "repo": "sphinx-doc/sphinx",
+      "base_commit": "7bdc11e87c7d86dcc2a087eccb7a7c129a473415",
+      "title": "Selective inherited documentation",
+      "category": "documentation-builds",
+      "split": "development",
+      "weakness_tags": [
+        "inheritance",
+        "option-parsing"
+      ],
+      "evaluation_focus": "Autodoc must parse multiple excluded base classes and emit the expected members in order.",
+      "harness_signals": "Exercises extension loading, documentation fixtures and structured generated text comparisons.",
+      "fingerprints": {
+        "problem_statement": "48d9c774e2b156031f06622c80895f45185cc06595c9d36394cda61c1f10600c",
+        "test_patch": "aefb045af9ee0876672e3fcbf6e3ac14584e9fd96eec93ee8bc9f3fab7a3e531",
+        "patch": "2108eab79d715181db3ba0eea8b9514403cbfe106e63bf1f335808adfa9f2651"
+      },
+      "fail_to_pass_count": 1,
+      "pass_to_pass_count": 5,
+      "test_files": [
+        "tests/roots/test-ext-autodoc/target/inheritance.py",
+        "tests/test_ext_autodoc_automodule.py"
+      ],
+      "source_url": "https://github.com/sphinx-doc/sphinx/pull/10325"
+    },
+    {
+      "id": "sphinx-doc__sphinx-11445",
+      "repo": "sphinx-doc/sphinx",
+      "base_commit": "71db08c05197545944949d5aa76cd340e7143627",
+      "title": "Domain-role headings with prolog",
+      "category": "documentation-builds",
+      "split": "development",
+      "weakness_tags": [
+        "parser-boundaries",
+        "source-locations"
+      ],
+      "evaluation_focus": "Prolog insertion must preserve role-based headings, metadata and source line mappings with or without trailing newlines.",
+      "harness_signals": "Requires inspecting parser structures and locations, not only checking whether a build exits successfully.",
+      "fingerprints": {
+        "problem_statement": "08000b81dab279b65ecdf12560d94509e19e03f5f6d7151da5f6eefea9d5b31c",
+        "test_patch": "b8eeaa101b3c97e7a51666947c4456dafbbed133efb186d5f2550f5e48d53cf4",
+        "patch": "951e9680cb0d3ba0ab4ebea2e6e4092167e5e7c273420e9aaecd8a8755585cde"
+      },
+      "fail_to_pass_count": 2,
+      "pass_to_pass_count": 8,
+      "test_files": [
+        "tests/test_util_rst.py"
+      ],
+      "source_url": "https://github.com/sphinx-doc/sphinx/pull/11445"
+    },
+    {
+      "id": "sphinx-doc__sphinx-8721",
+      "repo": "sphinx-doc/sphinx",
+      "base_commit": "82ef497a8c88f0f6e50d84520e7276bfbf65025d",
+      "title": "Builder-specific viewcode output",
+      "category": "documentation-builds",
+      "split": "development",
+      "weakness_tags": [
+        "configuration-gating",
+        "artifact-presence"
+      ],
+      "evaluation_focus": "EPUB omits source pages by default and produces them when explicitly enabled.",
+      "harness_signals": "Exercises build artifacts and filesystem assertions; both enabled and disabled branches matter.",
+      "fingerprints": {
+        "problem_statement": "684041d7ab737dd04914a0017b92d238cd8dae72182457e3f3a21f494e7acb3e",
+        "test_patch": "58f6ddb683f14cee7ab55e9c33a32dd141d2fffb5f8f366d0a3037f214b67227",
+        "patch": "b280454dbde68b9fd743d03c4d07172306c61477330f337287c48af6e8fced04"
+      },
+      "fail_to_pass_count": 1,
+      "pass_to_pass_count": 3,
+      "test_files": [
+        "tests/test_ext_viewcode.py"
+      ],
+      "source_url": "https://github.com/sphinx-doc/sphinx/pull/8721"
+    },
+    {
+      "id": "sympy__sympy-12481",
+      "repo": "sympy/sympy",
+      "base_commit": "c807dfe7569692cad24f02a08477b70c1679a4dd",
+      "title": "Composition of overlapping cycles",
+      "category": "composition",
+      "split": "development",
+      "weakness_tags": [
+        "order-sensitive-composition",
+        "constructor-invariants"
+      ],
+      "evaluation_focus": "Overlapping permutation cycles must compose in the specified order and preserve constructor validation.",
+      "harness_signals": "Requires running SymPy's repository tests, not relying on the runtime's installed package.",
+      "fingerprints": {
+        "problem_statement": "5be18855c5c93b9af1ad839da500cb74d1bb38ff8e1f93340baedcd8df0249cc",
+        "test_patch": "ac2897ba0d07b4380520cda45f06c18668ba307d53e50d12c11041a9f97eacc0",
+        "patch": "cf4d267adb348d9e32db710c5ea9b2f3975c4372e8055ad5a1e6f5392d822a17"
+      },
+      "fail_to_pass_count": 1,
+      "pass_to_pass_count": 7,
+      "test_files": [
+        "sympy/combinatorics/tests/test_permutations.py"
+      ],
+      "source_url": "https://github.com/sympy/sympy/pull/12481"
+    },
+    {
+      "id": "sympy__sympy-17630",
+      "repo": "sympy/sympy",
+      "base_commit": "58e78209c8577b9890e957b624466e5beed7eb08",
+      "title": "Zero blocks in repeated products",
+      "category": "composition",
+      "split": "development",
+      "weakness_tags": [
+        "symbolic-types",
+        "repeated-operations"
+      ],
+      "evaluation_focus": "Repeated block products retain ZeroMatrix shape and zero-matrix addition remains typed.",
+      "harness_signals": "A deeper symbolic task tests sustained localization and verification; timeout alone does not establish a wrong fix.",
+      "fingerprints": {
+        "problem_statement": "1edfd6e1183bb765b9186e8d8fdfe541d80ef44766baf7b722b7626235719599",
+        "test_patch": "534210411f2e68c4c70460ba311b6d0f56556d21cd88aa3016cc640c693d89f9",
+        "patch": "d3bca3e20c8056ddd3473d79daaacd83a6bf0a7ede68a2dd2718e159a3207e9b"
+      },
+      "fail_to_pass_count": 2,
+      "pass_to_pass_count": 19,
+      "test_files": [
+        "sympy/matrices/expressions/tests/test_blockmatrix.py",
+        "sympy/matrices/expressions/tests/test_matadd.py"
+      ],
+      "source_url": "https://github.com/sympy/sympy/pull/17630"
+    }
+  ],
+  "reviewed_exclusions": [
+    {
+      "id": "astropy__astropy-14182",
+      "reason": "Useful format extension, but selected serialization tasks cover broader object and encoding contracts.",
+      "problem_statement_sha256": "2f743a72613ab0e8e063ff7b7f0a233015ad12ba14992625d9f84b315fa885fd"
+    },
+    {
+      "id": "astropy__astropy-14365",
+      "reason": "Narrow case-insensitive parsing change; less additional coverage than nested models and optional mask combinations.",
+      "problem_statement_sha256": "615252d5c44819451977588671ce903d3a21c41a8bf011738e2aee39218d56c6"
+    },
+    {
+      "id": "astropy__astropy-7746",
+      "reason": "Empty-input handling overlaps selected array tasks and the issue references an external FITS file.",
+      "problem_statement_sha256": "65500435e2c305c609eb50b62da1a776f71a6888d5762b283d4ec5dfe8572090"
+    },
+    {
+      "id": "django__django-11564",
+      "reason": "Useful configuration case, but the issue gives implementation suggestions and the selected routing task offers a stronger database integration probe.",
+      "problem_statement_sha256": "49551bbd6158ff27e0d0930bc2fd0a0c26be2576bad95a444d589156f83a3340"
+    },
+    {
+      "id": "django__django-12453",
+      "reason": "Issue includes a complete proposed patch, reducing debugging signal.",
+      "problem_statement_sha256": "3398a139b609305f0982aed672d2ca96b64a1670ec8990a9db0d09f3192c1633"
+    },
+    {
+      "id": "django__django-13321",
+      "reason": "Very large legacy-session test surface and cross-version fixtures can dominate the intended malformed-input signal.",
+      "problem_statement_sha256": "9c8dacf497a44f4e827d746e3cce8e4db31e4a61481977440dd4636c826c62f8"
+    },
+    {
+      "id": "django__django-13551",
+      "reason": "Issue explicitly names the exact hashing change; lower localization signal.",
+      "problem_statement_sha256": "e6346f8aa9161943a4e9cb982869c271a849cf3a8988e926d32bb177ee8f02e6"
+    },
+    {
+      "id": "django__django-13660",
+      "reason": "Issue supplies the exec globals fix directly.",
+      "problem_statement_sha256": "48ea8e5950edae521e442e24c24893f6437eda49b7b4a7b35d3a3ffd71a9d4c1"
+    },
+    {
+      "id": "django__django-13757",
+      "reason": "Useful backend semantics but cross-database coverage depends on available backends; selected ORM cases have clearer local diagnostic paths.",
+      "problem_statement_sha256": "1d857142c46abd6197a27eabaddf543aedff217c5c34746c2309b68394a56de9"
+    },
+    {
+      "id": "django__django-15252",
+      "reason": "Reviewed tests focus on no-op migration schema creation rather than fully enforcing the described router policy; chose explicit database routing instead.",
+      "problem_statement_sha256": "ac94dfb5dfb9903b30502daafec445b4d52b5549b1ab13215baf510048fc3e7d"
+    },
+    {
+      "id": "django__django-16595",
+      "reason": "Issue contains the proposed reduce implementation almost verbatim.",
+      "problem_statement_sha256": "9634961aa789b58bc0e66fae12245de8b9f826e5f69b752226458f5888fe2116"
+    },
+    {
+      "id": "matplotlib__matplotlib-23964",
+      "reason": "Issue provides the guard and location that fix it; limited debugging signal.",
+      "problem_statement_sha256": "0f8c32f683ad268ccbc81029dfd1a580803a56fea240665e05666d1b12f6dd2f"
+    },
+    {
+      "id": "matplotlib__matplotlib-25079",
+      "reason": "Useful callback state bug, but backend-context state and serialization already occupy the rendering budget.",
+      "problem_statement_sha256": "173709fabb3b658a6f7a5316c829b2f36ddbca1ba15cebd7990c64e99799da44"
+    },
+    {
+      "id": "matplotlib__matplotlib-26011",
+      "reason": "Issue suggests callback placement changes; overlap with selected state/composition tasks.",
+      "problem_statement_sha256": "3458a32b81335fb9fa0d8fb51443fa3f9276f8d67f8805ad5f16d1012f21efad"
+    },
+    {
+      "id": "mwaskom__seaborn-3010",
+      "reason": "Missing-value filtering overlaps existing small repair coverage; only two pass-to-pass tests are listed.",
+      "problem_statement_sha256": "71aa98ceff4d378b09f725df7802741eda6523061adade9ecf6931e23eec7092"
+    },
+    {
+      "id": "psf__requests-1963",
+      "reason": "Legacy network/auth regression names are not tightly aligned with the redirect-chain issue; defer until fixture/control qualification.",
+      "problem_statement_sha256": "ab31a283ce6fd03aff660d11dda4d5773faa92984ecdd44e97d65c1f8774098c"
+    },
+    {
+      "id": "psf__requests-2148",
+      "reason": "Legacy network regression failures risk measuring fixture availability more than socket exception wrapping.",
+      "problem_statement_sha256": "68364fcb5e168c51619a74fe0026d874a7f62dda4c796e61c9f9a9c808c56a6d"
+    },
+    {
+      "id": "psf__requests-2674",
+      "reason": "Legacy network regression names obscure the requested exception boundary; lower-confidence read-only selection.",
+      "problem_statement_sha256": "37b3690328acc2c93db22c582335e6bc6332a1a08b329670676102073ee110f9"
+    },
+    {
+      "id": "pydata__xarray-4493",
+      "reason": "The added failure-to-pass check expects a deprecation warning rather than directly proving lazy evaluation is preserved; chose a direct roundtrip invariant.",
+      "problem_statement_sha256": "723ae169b1dc02a4cd019f77a45872d49fe9163bda914d5ee20c65b14a42dc1b"
+    },
+    {
+      "id": "pylint-dev__pylint-7993",
+      "reason": "Formatting/brace escaping is useful but lower marginal coverage than exit-stream semantics and namespace discovery.",
+      "problem_statement_sha256": "27506bae0378e23877d5fb50f2724af79df7596bfd7e64c40db0ec72805747cf"
+    },
+    {
+      "id": "pytest-dev__pytest-5413",
+      "reason": "Narrow string representation change; selected pytest tasks exercise imports, cwd and filesystem state.",
+      "problem_statement_sha256": "d07de38ad8ef1399524db3d22cd5127e01ba3242e1c48cc37d5b397598d1b94d"
+    },
+    {
+      "id": "pytest-dev__pytest-7168",
+      "reason": "Interesting fault-reporting case, but no pass-to-pass regressions are listed and the selected suite prioritizes fixes with explicit regression coverage.",
+      "problem_statement_sha256": "d2780357b6976f3775c3905b22ba4d9a4a3920b60f9c1e692b63b104dc6fbb0e"
+    },
+    {
+      "id": "pytest-dev__pytest-7373",
+      "reason": "Issue explicitly suggests removing the cache; module identity provides a less directed isolation problem.",
+      "problem_statement_sha256": "cd8053cca6079b776ea53538580a40f748a5813c82f42208d250af90a2cc5797"
+    },
+    {
+      "id": "scikit-learn__scikit-learn-25500",
+      "reason": "Global pandas output incompatibility overlaps selected empty-branch and dtype contracts.",
+      "problem_statement_sha256": "529fd586b8e8e321cbbf30946b8875fc0f1bf1e4567aaa6c191260f8d4740b23"
+    },
+    {
+      "id": "scikit-learn__scikit-learn-25747",
+      "reason": "Pandas output/index wrapping overlaps selected structured array and roundtrip coverage.",
+      "problem_statement_sha256": "9737299393a037ff2845a2f62b558550b2900387a4de7ee94c19b48d397f1d33"
+    },
+    {
+      "id": "sphinx-doc__sphinx-10451",
+      "reason": "Output formatting overlaps selected autodoc inheritance and parser source-location cases.",
+      "problem_statement_sha256": "a66a1c0efd93eb6b91bef416f3844b643dbbc94ba925862824c1f46a685a3af4"
+    },
+    {
+      "id": "sympy__sympy-13647",
+      "reason": "Index shifting resembles the function-repair baseline more closely than selected composition/type-preservation cases.",
+      "problem_statement_sha256": "33fdeac33e13d08385f780f3d2aa6f907906d209c24070b75ce407a059c19411"
+    },
+    {
+      "id": "sympy__sympy-18057",
+      "reason": "Added equality safety tests are not themselves in the failure-to-pass gate, which names test_var; avoid overstating that safety coverage.",
+      "problem_statement_sha256": "e6123af2c04c44fa1728b05a34d72f619b8fd01f33b20afef9a5b3f19a4620f0"
+    },
+    {
+      "id": "sympy__sympy-18835",
+      "reason": "Issue gives the size-check strategy directly; limited additional localization signal.",
+      "problem_statement_sha256": "8bb102dcbbf66a95a375d1a02b5ac350da7ce8b85e77ca493757a0373c67cab8"
+    },
+    {
+      "id": "sympy__sympy-21847",
+      "reason": "Bounded monomial enumeration is closer to existing algorithmic repairs than the selected repository contracts.",
+      "problem_statement_sha256": "94d91698afcd1df16f19769e6eb73afc4229159f92d2f0fcaa6fa9cf41116fdd"
+    }
+  ]
+}

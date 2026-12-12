@@ -250,8 +250,9 @@ def generate(run_dir: Path):
                 rows.append(normalize(result, path, name, benchmark.get("reward_key", "reward"), benchmark.get("pass_reward", 1)))
         identities = {item["name"]: item for item in benchmark["tasks"] if "name" in item}
         for row in rows:
-            identity = identities.get((row["task_id"] or "").rsplit("/", 1)[-1], {})
-            row.update({key: identity[key] for key in ("title", "category", "split") if key in identity})
+            identity = identities.get((row["task_id"] or "").rsplit("/", 1)[-1].removeprefix("swebench-lite__"), {})
+            row.update({key: identity[key] for key in ("title", "category", "split", "repo", "weakness_tags",
+                                                       "evaluation_focus", "harness_signals") if key in identity})
         tasks.extend(rows)
         groups[name] = aggregate(rows, len(benchmark["tasks"]))
     summary = {"schema_version": 1, "run_id": manifest["run_id"], "timestamp": manifest["timestamp"],
