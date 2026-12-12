@@ -1,5 +1,7 @@
 # Zuse Eval v1
 
+For the additional repository diagnostics, see [Zuse Harness v1: 30 reviewed tasks](harness-v1.md) and its [frozen selection](harness-v1.json). Run `--suite harness-v1` for those 30, or `--suite zuse-extended-v1` for all 90. This addition is read-only reviewed and has not undergone local execution qualification; it does not replace the validated v1 catalog below.
+
 `zuse-v1.json` is the frozen task manifest, written only after reference/no-op qualification completes.
 
 See [the readable task list and validation receipt](zuse-v1.md).
@@ -15,7 +17,10 @@ so these scores are regression measurements, not evidence of unseen-task general
 
 Preparation pins base image digests and test dependencies and disables execution-time networking.
 The upstream buggy code, reference solutions and Python test assertions/helpers remain byte-identical.
-Only environment setup, offline test bootstrap, bounded execution and JUnit logging change.
+Environment setup, offline test bootstrap, bounded execution and JUnit logging change.
+QuixBugs grader revision 2 also points the one-line check at a saved original under
+`/tests/originals/`, uploaded after the agent stops. Editing or deleting the working
+original cannot change or bypass that comparison. Functional assertions and the diff helper are unchanged.
 The set is a locally qualified adaptation, not an official benchmark leaderboard score.
 
 Native Harbor oracle/no-op trial results remain in `evals/.cache/zuse-v1/validation/`.
@@ -25,3 +30,4 @@ reference solutions or controller-side tests. Reserved test/solution paths, incl
 
 Run `npm run eval -- validate-curated` to collect/qualify the set. This uses Docker and upstream
 packages, with no model API requests. On interruption, the same command reuses completed Harbor controls.
+Requalification keeps the existing 60 task IDs; it fails rather than silently replacing a task.

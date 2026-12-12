@@ -172,7 +172,7 @@ Implement one milestone per request. Do not implement the next milestone until t
 | 9. Review and publishing | Accurate diffs and patches include added/modified/deleted files; explicit approval publishes the reviewed revision to a new/existing PR, including permitted forks. No unapproved push occurs. |
 | 10. Browser experience | Sidebar, chat, model selector, activity, diff and PR controls complete a real workflow. Persisted SSE replay restores ordered events and pending questions without duplicate UI entries. |
 
-The current roadmap ends at Phase 10. Deployment and evaluation are deferred.
+Phases 1–10 describe the original V1 sequence. The [engineering review and proposed follow-up roadmap](docs/engineering-review.md) gives the next reliability and usability gates. Evaluation tooling is tracked in [evals](evals/README.md). Public deployment remains deferred.
 
 ## 10. Out of scope
 

@@ -54,7 +54,10 @@ Create a session with `POST /sessions` and `{"workspace":"fixture","title":"My t
 Configure trusted imports with `ZUSE_WORKSPACES_JSON`. GitHub cloning comes in
 Phase 7; the API intentionally does not accept arbitrary repository/clone URLs yet.
 
-Start work with `POST /sessions/<id>/runs` and `{"instruction":"..."}`. It returns
+Start work with `POST /sessions/<id>/runs` and `{"instruction":"...","requestId":"<uuid>"}`.
+Reuse the same UUID and instruction for retries in that session, even after completion.
+Changing the instruction under the same ID returns 409. Use a fresh ID to intentionally repeat a task.
+Older clients may omit the ID and receive no retry protection. A successful submission returns
 202 and a `run_id`. Inspect `GET /runs/<id>`, `GET /runs/<id>/events`, and
 `GET /sessions/<id>/history`. Follow-ups use the same run-creation endpoint.
 History includes user-facing text and tool activity; thinking blocks are excluded.

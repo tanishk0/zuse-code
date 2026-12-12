@@ -23,13 +23,26 @@ npm run eval -- run --label first-check
 # Full curated set: 60 tasks, including 10 held out for release checks.
 npm run eval -- run --suite zuse-v1 --label baseline-v1
 
+# Batches of 10 with a five-minute pause between batches.
+npm run eval -- run --suite zuse-v1 --batch-size 10 --batch-interval 300
+
+# 30 additional repository tasks selected to expose agent/harness weaknesses.
+npm run eval -- run --suite harness-v1 --batch-size 10 --batch-interval 300
+
+# Existing 60 function repairs plus the new 30 repository tasks.
+npm run eval -- run --suite zuse-extended-v1 --batch-size 10 --batch-interval 300
+
 # One task from each source while checking the setup.
 npm run eval -- run --limit 1 --label two-task-check
 ```
 
-One task runs at a time, with a shared **30 RPM** limiter. Curated tasks allow ten minutes of agent time each; agents can finish earlier. A full run can take hours. Graders are bounded and run with preinstalled dependencies. Harbor does not retry tasks. Pi can retry a transient HTTP failure twice before a model response starts, keeping the same agent context. Every HTTP attempt passes through the limiter and counts as a model call; JSON also records HTTP retries and rate-limit responses. A 429 uses `Retry-After`, or a shared 60-second cooldown when no header is supplied. Waiting is cancellable and still counts against the task deadline. NVIDIA can reject requests below the configured RPM; exhausted retries produce **no valid score**, not a 0% benchmark result.
+One task runs at a time, with a shared **30 RPM** limiter. By default, the runner pauses **60 seconds after every 10 tasks**, including failed tasks, before starting the next batch. Batches span benchmark sources; there is no pause after the final task. Change these with `--batch-size` and `--batch-interval` (seconds), or use `--batch-interval 0` to disable pauses. Batch pauses are cancellable and happen before environment setup, outside the agent's time limit. The settings are saved in the manifest and used on resume; resume starts a fresh batch of the remaining tasks. Older experiments without batch settings retain their original behavior.
+
+Curated tasks allow ten minutes of agent time each; agents can finish earlier. A full run can take hours. Graders are bounded and run with preinstalled dependencies. Harbor does not retry tasks. Pi can retry a transient HTTP failure twice before a model response starts, keeping the same agent context. Every HTTP attempt passes through the limiter and counts as a model call; JSON also records HTTP retries and rate-limit responses. A 429 uses `Retry-After`, or a shared 60-second cooldown when no header is supplied. This request-level waiting still counts against the task deadline. NVIDIA can reject requests below the configured RPM; exhausted retries produce **no valid score**, not a 0% benchmark result. If throttling continues, increase `--batch-interval` or lower `--rpm`.
 
 Curated tasks use the pinned image Python directly. The optional legacy SWE-bench Lite suites (`benchmarks-smoke` and `benchmarks`) still activate their prepared `testbed` environment.
+
+The new [Harness v1 selection and review](catalog/harness-v1.md) contains 30 SWE-bench Lite tasks across 12 repositories. These add async handlers, database routing, import/path isolation, CLI contracts, serialization, array semantics, composition and documentation builds. Selection followed a read-only review of 60 shortlisted issues and verifier evidence, with reasons for every inclusion and exclusion. **These 30 have not had local oracle/no-op qualification or agent runs.** Their original issues and tests stay unchanged; reviewed text/test hashes are checked before preparation. Diagnostic tags and harness signals are retained in manifests and JSON reports, outside agent instructions. Use `--suite harness-v1 --limit 1` for a small setup check later. Repository tasks retain the adapter's 3,000-second agent/verifier limits and may require large image downloads.
 
 ## Results
 
@@ -55,6 +68,8 @@ npm run eval -- run --label next-version --baseline <run-id>
 
 Reports automatically compare with earlier compatible runs. Resume skips completed tasks and requires the same code, model, tasks and configuration. After changing the agent, start a new run. Keep its shared runtime cache if it may need resuming. Source copies, provider request journals and duplicate event logs are not saved.
 
+QuixBugs grader revision 2 compares the submitted fix with a protected original, rather than the agent's editable working file. Historical run results stay unchanged. Corrected task hashes differ, so establish a fresh baseline instead of treating old and new grading as directly comparable.
+
 The curated manifest pins benchmark revisions, normalized task hashes, base image digests and test dependency versions. Harbor uploads hidden tests after execution; rollout processes are stopped before grading. First-time image builds still need package downloads. Curated tasks save a text patch and final workspace files, using a temporary before-copy that is removed after capture; Git tasks use Git's binary patch format.
 
 ## Development checks
@@ -69,6 +84,8 @@ cd evals
 .venv/Scripts/python.exe tests/smoke_pipeline.py
 # Probe both curated Python images through Zuse, without solving tasks or using NVIDIA:
 .venv/Scripts/python.exe tests/curated_pipeline.py
+# Replay saved QuixBugs submissions against the immutable-original grader (no model calls):
+.venv/Scripts/python.exe tests/quixbugs_grader_pipeline.py <run-id>
 ```
 
 On Linux use `.venv/bin/python`. The small `smoke/fix-sum` fixture is only for testing the integration; its results are separate from benchmark scores.

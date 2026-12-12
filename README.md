@@ -15,7 +15,7 @@ For repeatable agent tests, see [Zuse Eval v1](evals/README.md): a curated Harbo
 
 ## Run
 
-Requires Node.js 22.19+ and a running Docker engine configured for Linux containers.
+Requires Node.js 22.19+, Git on the API and worker hosts, and a running Docker engine configured for Linux containers.
 Bash on the host is only required for the optional local backend.
 
 ```powershell
@@ -83,6 +83,17 @@ native Pi history. Local Compose runs PostgreSQL and RustFS with persistent Dock
 volumes. The runtime's local archive directories are disposable caches.
 The last committed checkpoint pair is authoritative; commands are never replayed
 automatically. See [Phase 4 setup and API](docs/phase-4.md).
+
+Use **History → Restore** in an idle session to restore files and agent context
+together. The timeline, later checkpoints and published GitHub changes remain
+available. New work continues from the selected version.
+
+Migration 007 runs with `npm start`. For separately managed services, apply
+`npm run db:migrate` before starting the API and worker. Existing TAR checkpoints
+remain readable. New checkpoints commit the TAR as a single binary file in a
+private Git repository. S3 stores an initial Git bundle followed by incremental
+bundles. Git decides when to delta-compress the file. Restoring a version needs
+its ancestor bundles, so keep them together. Pi history is still saved separately.
 
 Old filesystem sessions remain untouched. To use the Phase 3 adapter explicitly:
 
@@ -219,8 +230,21 @@ npm run test:docker
 npm run test:api
 ```
 
-`npm test` runs Phase 1 regression tests using a local scripted model endpoint and
-real Pi tools. `npm run test:docker` requires the built image and running Docker;
+`npm test` includes a local scripted model endpoint and real Pi tools. Use
+Node.js 22.19+ and a working Bash with Node on its PATH. On Windows, verify
+Git Bash from the same PowerShell environment that runs the tests.
+
+```powershell
+& "$env:ProgramFiles\Git\bin\bash.exe" -c 'printf "Bash ready\n" && node --version'
+```
+
+If Git Bash reports an MSYS access error before printing the marker, run the
+suite in an environment where Git Bash can start. To test the repetition
+rules independently of shell startup, run
+`node --import tsx --test test/repetition.test.ts`. The full suite also checks
+that cancellation stops a real child process.
+
+`npm run test:docker` requires the built image and running Docker;
 it runs real containers and fails if Docker is unavailable. It checks all seven
 file/shell tools plus the trusted npm installer, parallel independent workspaces, host-file preservation, resource settings,
 disk exhaustion, credential boundaries, cancellation, deadlines, detached-child
