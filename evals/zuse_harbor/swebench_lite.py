@@ -16,7 +16,7 @@ FILES = ["__init__.py", "adapter.py", "utils.py", "task-template/instruction.md"
          "task-template/tests/test.sh", "task-template/environment/Dockerfile", "task-template/solution/solve.sh"]
 
 
-def prepare_lite(task_ids=None, limit=None):
+def prepare_lite(task_ids=None, limit=None, catalog=None):
     from datasets import load_dataset
 
     if os.name == "nt":
@@ -44,17 +44,28 @@ def prepare_lite(task_ids=None, limit=None):
     if len(dataset) != 300:
         raise ValueError("The pinned official Lite test split must contain 300 instances.")
     records = {record["instance_id"]: record for record in dataset}
+    if catalog:
+        from .diagnostics import verify_record
+        for row in catalog["tasks"]:
+            if row["id"] not in records:
+                raise ValueError(f"Reviewed task missing from pinned dataset: {row['id']}")
+            verify_record(records[row["id"]], row)
+    ids = sorted(task_ids or records)
+    if limit:
+        ids = ids[:limit]
+    for instance in ids:
+        if instance not in records:
+            raise ValueError(f"Unknown Lite instance: {instance}")
 
     class LiteLoader(adapter.SWEBenchLoader):
         def __init__(self):
-            self._by_id = records
+            # Image resolution can fetch repository dependency metadata. Resolve
+            # only the requested tasks, rather than all 300 for a small suite.
+            self._by_id = {instance: records[instance] for instance in ids}
 
     adapter.SWEBenchLoader = LiteLoader
     output = CACHE / "swebench-lite" / LITE_REVISION
     converter = adapter.SWEBenchAdapter(output_dir=output)
-    ids = sorted(task_ids or records)
-    if limit:
-        ids = ids[:limit]
     isolation_script = ROOT / "evals/templates/isolate-swe-git.sh"
     provenance = {"recipe_version": 3, "isolation_script_sha256": sha256(isolation_script),
         "dataset": "SWE-bench/SWE-bench_Lite", "split": "test", "revision": LITE_REVISION,
@@ -62,8 +73,6 @@ def prepare_lite(task_ids=None, limit=None):
         "modifications": ["Lite loader and task identity", "agent network disabled; verifier network retained",
                           "parser Python and compatibility dependencies pinned", "Git object graph limited to exact base commit/tree"]}
     for instance in ids:
-        if instance not in records:
-            raise ValueError(f"Unknown Lite instance: {instance}")
         path = output / instance
         if path.exists() and (path / "provenance.json").exists():
             if json.loads((path / "provenance.json").read_text(encoding="utf-8")) == provenance:
