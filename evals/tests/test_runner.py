@@ -1,6 +1,8 @@
 """Run retention uses version metadata without archiving project source files."""
 import argparse
 import asyncio
+import contextlib
+import io
 import json
 import tempfile
 import unittest
@@ -10,6 +12,99 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from zuse_harbor import runner
+
+
+class Batching(unittest.IsolatedAsyncioTestCase):
+    async def execute(self, counts, limits=None, remaining=None, cancel=False):
+        """Exercise the runner's job hooks without containers or provider requests."""
+        events = []
+
+        class Job:
+            def __init__(self, config):
+                self.name = config.job_name
+                self.tasks = config.tasks
+                self.hook = None
+
+            def on_trial_started(self, hook):
+                self.hook = hook
+
+            async def run(self):
+                tasks = self.tasks if remaining is None else self.tasks[:remaining[self.name]]
+                for index, _task in enumerate(tasks):
+                    if self.hook:
+                        await self.hook(SimpleNamespace())
+                    events.append((self.name, index))
+
+        async def pause(seconds):
+            events.append(("pause", seconds))
+            if cancel:
+                raise asyncio.CancelledError
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            benchmarks = []
+            for index, count in enumerate(counts):
+                name = f"benchmark-{index}"
+                identities, tasks = [], []
+                for task_index in range(count):
+                    task_path = path / "tasks" / name / str(task_index)
+                    task_path.mkdir(parents=True)
+                    (task_path / "instruction.md").write_text("fixture", encoding="utf-8")
+                    identities.append({"name": str(task_index), "source_digest": runner.digest_tree(task_path)})
+                    tasks.append({"path": str(task_path), "source": name})
+                config = path / f"{name}.config.json"
+                config.write_text(json.dumps({"job_name": name, "jobs_dir": str(path / "harbor"),
+                    "tasks": tasks, "agents": [{"name": "nop"}], "n_concurrent_trials": 1}), encoding="utf-8")
+                benchmarks.append({"name": name, "tasks": identities, "config_sha256": runner.sha256(config)})
+            (path / "manifest.json").write_text(json.dumps({"status": "ready", "source_hash": "fixture",
+                "harbor_version": runner.importlib.metadata.version("harbor"), "agent": "nop",
+                "execution_limits": limits if limits is not None else {"batch_size": 10, "batch_interval_seconds": 60},
+                "benchmarks": benchmarks}), encoding="utf-8")
+            with patch.object(runner, "current_source_hash", return_value="fixture"), \
+                    patch("harbor.job.Job.create", new=AsyncMock(side_effect=Job)), \
+                    patch.object(runner.asyncio, "sleep", side_effect=pause), \
+                    patch.object(runner, "generate") as report, patch.object(runner, "print_summary"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                if cancel:
+                    with self.assertRaises(asyncio.CancelledError):
+                        await runner.execute_run(path)
+                else:
+                    await runner.execute_run(path)
+                report.assert_called_once_with(path)
+        return events
+
+    async def test_batches_span_benchmarks_and_do_not_pause_at_the_end(self):
+        events = await self.execute([7, 14])
+        self.assertEqual([index for index, event in enumerate(events) if event[0] == "pause"], [10, 21])
+        self.assertEqual(events[10], ("pause", 60))
+        self.assertEqual(events[-1], ("benchmark-1", 13))
+        self.assertNotIn(("pause", 60), await self.execute([10]))
+
+    async def test_custom_batches_and_disabled_or_legacy_runs(self):
+        events = await self.execute([5], {"batch_size": 2, "batch_interval_seconds": 300})
+        self.assertEqual(events, [("benchmark-0", 0), ("benchmark-0", 1), ("pause", 300),
+                                  ("benchmark-0", 2), ("benchmark-0", 3), ("pause", 300), ("benchmark-0", 4)])
+        for limits in ({"batch_size": 2, "batch_interval_seconds": 0}, {}):
+            self.assertEqual(len(await self.execute([5], limits)), 5)
+
+    async def test_resume_counts_only_trials_actually_executed(self):
+        events = await self.execute([30, 30], remaining={"benchmark-0": 3, "benchmark-1": 8})
+        self.assertEqual(len(events), 12)
+        self.assertEqual(events[10], ("pause", 60))
+        self.assertEqual(events[-1], ("benchmark-1", 7))
+
+    async def test_cancellation_during_pause_prevents_the_next_trial_and_keeps_report(self):
+        events = await self.execute([11], cancel=True)
+        self.assertEqual(len(events), 11)
+        self.assertEqual(events[-1], ("pause", 60))
+
+    def test_rejects_invalid_batch_options(self):
+        for value in ("0", "-1"):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                runner.positive_integer(value)
+        for value in ("-1", "nan", "inf"):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                runner.interval_seconds(value)
 
 
 class Retention(unittest.TestCase):
@@ -36,7 +131,8 @@ class Retention(unittest.TestCase):
             (root / "agent.ts").write_text("project source must not be copied", encoding="utf-8")
             (suites / "fixture.json").write_text(json.dumps({"benchmarks": [
                 {"name": "fixture", "adapter": "swebench-lite", "dataset": {}}]}), encoding="utf-8")
-            args = argparse.Namespace(suite="fixture", baseline=None, rpm=30, agent="zuse", label="retention-test", limit=None)
+            args = argparse.Namespace(suite="fixture", baseline=None, rpm=30, agent="zuse", label="retention-test", limit=None,
+                                      batch_size=10, batch_interval=60)
             download = SimpleNamespace(results=[SimpleNamespace(path=fixture, resolved_git_commit_id=None, content_hash=None)])
             def git(*args):
                 if args == ("rev-parse", "HEAD"):
@@ -64,6 +160,8 @@ class Retention(unittest.TestCase):
                 self.assertEqual(manifest["run_id"], run.name)
                 self.assertEqual(manifest["source_retention"], "metadata-only")
                 self.assertEqual(manifest["source_hash"], "source-fingerprint")
+                self.assertEqual(manifest["execution_limits"]["batch_size"], 10)
+                self.assertEqual(manifest["execution_limits"]["batch_interval_seconds"], 60)
                 self.assertEqual(manifest["harness_commit"], "a" * 40)
                 self.assertTrue(manifest["dirty"])
                 self.assertFalse((run / "source").exists())

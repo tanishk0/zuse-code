@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import importlib.metadata
 import json
+import math
 import os
 import re
 import shutil
@@ -21,6 +22,37 @@ from .runtime import ROOT, CACHE, prepare_runtime, sha256
 
 RUNS = ROOT / "evals/runs"
 SUITES = ROOT / "evals/configs"
+
+
+def positive_integer(value):
+    parsed = int(value)
+    if parsed < 1:
+        raise argparse.ArgumentTypeError("Batch size must be at least 1.")
+    return parsed
+
+
+def interval_seconds(value):
+    parsed = float(value)
+    if not math.isfinite(parsed) or parsed < 0:
+        raise argparse.ArgumentTypeError("Batch interval must be a finite, non-negative number of seconds.")
+    return parsed
+
+
+class TaskBatchPacer:
+    """Pause before each new batch; shared across this invocation's Harbor jobs."""
+
+    def __init__(self, size, interval):
+        self.size = size
+        self.interval = interval
+        self.started = 0
+
+    async def before_trial(self, _event):
+        # Harbor awaits START hooks while holding its single trial permit, before
+        # environment setup and the agent deadline. No trailing pause is needed.
+        if self.started and self.started % self.size == 0 and self.interval:
+            print(f"Completed {self.started} tasks; pausing {self.interval:g}s before the next batch.", flush=True)
+            await asyncio.sleep(self.interval)
+        self.started += 1
 
 
 def digest_tree(root):
@@ -117,6 +149,7 @@ async def new_run(args):
         "dirty": bool(git("status", "--porcelain")), "harbor_version": importlib.metadata.version("harbor"),
         "controller": {"python": sys.version, "platform": sys.platform, "python_utf8_mode": sys.flags.utf8_mode},
         "execution_limits": {"concurrency": 1, "samples": 1, "retries": 0,
+                             "batch_size": args.batch_size, "batch_interval_seconds": args.batch_interval,
                              "task_limits": "benchmark defaults", "agent_timeout_seconds": suite.get("agent_timeout_seconds"),
                              "swe_python_environment": "testbed" if any(b.get("adapter") == "swebench-lite" for b in suite["benchmarks"]) else None,
                              "tool_output_bytes": 2 * 1024 * 1024, "non_git_workspace_archive_bytes": 128 * 1024 * 1024,
@@ -135,10 +168,17 @@ async def new_run(args):
         if not re.fullmatch(r"[a-z0-9-]+", name):
             raise ValueError("Benchmark names must be lowercase names without path separators.")
         dataset = dict(benchmark["dataset"])
+        diagnostic_rows, diagnostic_catalog = {}, None
+        if benchmark.get("task_catalog"):
+            from .diagnostics import load_catalog
+            diagnostic_catalog, catalog_path = load_catalog(benchmark["task_catalog"], benchmark.get("task_ids"))
+            diagnostic_rows = {row["id"]: row for row in diagnostic_catalog["tasks"]}
         if benchmark.get("adapter") == "swebench-lite":
             from .swebench_lite import prepare_lite
-            dataset["path"] = prepare_lite(benchmark.get("task_ids"), args.limit)
-            dataset["task_names"] = benchmark.get("task_ids")
+            options = {"catalog": diagnostic_catalog} if diagnostic_catalog else {}
+            dataset["path"] = prepare_lite(benchmark.get("task_ids"), args.limit, **options)
+            ids = benchmark.get("task_ids")
+            dataset["task_names"] = sorted(ids)[:args.limit] if ids and args.limit else ids
         elif benchmark.get("adapter") == "curated-v1":
             from .curated import prepare_curated
             dataset["path"], dataset["task_names"] = await prepare_curated(name, suite.get("smoke", False), args.limit)
@@ -164,6 +204,10 @@ async def new_run(args):
             row = curated_rows.get(f"{name}/{task_name}")
             if row:
                 identities[-1].update({key: row[key] for key in ("title", "category", "split")})
+            if task_name in diagnostic_rows:
+                from .diagnostics import METADATA_FIELDS
+                row = diagnostic_rows[task_name]
+                identities[-1].update({key: row[key] for key in METADATA_FIELDS})
             provenance = target / "zuse-provenance.json"
             if provenance.exists():
                 saved = read_json(provenance)
@@ -172,6 +216,9 @@ async def new_run(args):
             raise ValueError(f"No tasks selected for {name}.")
         entry = {"name": name, "tasks": identities, "resolved_dataset": selection.model_dump(mode="json"),
                  "reward_key": benchmark.get("reward_key", "reward"), "pass_reward": benchmark.get("pass_reward", 1)}
+        if diagnostic_catalog:
+            entry["task_catalog"] = {"name": diagnostic_catalog["name"], "sha256": sha256(catalog_path),
+                                     "validation_status": diagnostic_catalog["validation_status"]}
         manifest["benchmarks"].append(entry)
         config = {"schema_version": 2, "job_name": name, "jobs_dir": str(run_dir / "harbor"),
             "n_samples": 1, "n_concurrent_trials": 1, "quiet": True, "retry": {"max_retries": 0},
@@ -218,6 +265,9 @@ async def execute_run(run_dir):
         raise ValueError("Harbor version differs from the saved experiment.")
     if manifest["agent"] == "zuse" and model_settings() != manifest["model"]:
         raise ValueError("Model configuration differs from the saved experiment.")
+    limits = manifest["execution_limits"]
+    # Older experiments retain their original unbatched execution policy.
+    pacer = TaskBatchPacer(limits["batch_size"], limits["batch_interval_seconds"]) if limits.get("batch_size") else None
     try:
         for benchmark in manifest["benchmarks"]:
             if sha256(run_dir / f"{benchmark['name']}.config.json") != benchmark["config_sha256"]:
@@ -237,6 +287,8 @@ async def execute_run(run_dir):
                         shutil.copytree(trial, backup)
             print(f"Starting/resuming {benchmark['name']}: {len(benchmark['tasks'])} tasks", flush=True)
             job = await Job.create(config)
+            if pacer:
+                job.on_trial_started(pacer.before_trial)
             await job.run()
     finally:
         summary = generate(run_dir)
@@ -257,6 +309,9 @@ def main():
     run.add_argument("--suite", default="zuse-v1-smoke", choices=[p.stem for p in SUITES.glob("*.json")])
     run.add_argument("--label", default="")
     run.add_argument("--rpm", type=int, default=30)
+    run.add_argument("--batch-size", type=positive_integer, default=10, help="Tasks per batch (default: 10).")
+    run.add_argument("--batch-interval", type=interval_seconds, default=60,
+                     help="Seconds to pause between batches (default: 60; 0 disables the pause).")
     run.add_argument("--baseline")
     run.add_argument("--limit", type=int)
     run.add_argument("--agent", choices=["zuse", "oracle", "nop"], default="zuse")
