@@ -4,6 +4,7 @@ import { submitRun } from "../jobs/runs.js";
 import { transaction } from "../db/database.js";
 import { HttpError, Repository } from "../db/repository.js";
 import { ObjectStorage } from "../storage/s3.js";
+import { finishDeletion } from "../storage/cleanup.js";
 import { PostgresSessionStore } from "../sessions/postgres-store.js";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { DockerSandbox } from "../sandbox/docker.js";
@@ -156,8 +157,8 @@ export class SessionService {
     } finally { await store.close(); }
   }
   async remove(owner: string, id: string) {
-    await this.repository.session(id, owner, true);
     const store = await PostgresSessionStore.open(this.repository, this.objects, id, owner, true);
+    id = store.state.id;
     try {
       await transaction(store.client, async () => {
         await store.client.query("SELECT id FROM sessions WHERE id=$1 FOR UPDATE", [id]);
@@ -166,10 +167,10 @@ export class SessionService {
         if ((await store.client.query("SELECT 1 FROM publications WHERE session_id=$1 AND status IN ('queued','running')", [id])).rowCount)
           throw new HttpError(409, "Wait for approved publishing to finish before deleting this session.");
         await DockerSandbox.removeSessionContainer(id);
-        await store.client.query("UPDATE sessions SET status='deleted',updated_at=now() WHERE id=$1", [id]);
+        await store.client.query("UPDATE sessions SET status='deleted',cleanup_completed_at=NULL,storage_checked_at=NULL,updated_at=now() WHERE id=$1", [id]);
       });
-      await this.objects.removeSession(id);
-      await this.repository.pool.query("DELETE FROM stored_objects WHERE session_id=$1", [id]);
+      try { await finishDeletion(store); return true; }
+      catch { return false; } // The committed deletion is already queued for the worker.
     } finally { await store.close(); }
   }
   async close() { this.closing = true; }

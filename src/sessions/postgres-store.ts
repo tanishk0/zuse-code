@@ -25,7 +25,7 @@ export class PostgresSessionStore implements SessionPersistence {
     client.on("end", this.disconnected);
   }
   static async open(repository: Repository, objects: ObjectStorage, id: string, owner: string, includeDeleted = false) {
-    await repository.session(id, owner, includeDeleted);
+    id = (await repository.session(id, owner, includeDeleted)).id;
     const client = await repository.pool.connect();
     let acquired = false;
     let directory: string | undefined;
@@ -101,8 +101,11 @@ export class PostgresSessionStore implements SessionPersistence {
     try {
       await saveWorkspace(file);
       const previous = this.state.checkpoint?.id;
-      if (previous && !this.bundles.has(previous)) await this.loadBundles(previous);
-      const parent = previous && this.bundles.has(previous) ? previous : undefined;
+      // Periodically delta against the root so old intermediate bundles can be retired.
+      const chain = previous ? await this.bundleChain(previous) : [];
+      if (previous && !this.bundles.has(previous) && chain.length)
+        await this.bundles.load(chain, (key, file) => this.objects.download(key, file));
+      const parent = (chain.length >= 10 ? chain[0] : chain.at(-1))?.id;
       const bundle = await this.bundles.save(id, file, parent);
       const bundleHash = await fileHash(bundle);
       const budgets = new Budgets(this.repository.pool);
@@ -129,13 +132,13 @@ export class PostgresSessionStore implements SessionPersistence {
       if (!published && !publicationAttempted) await this.objects.remove(uploaded).catch(() => {});
     }
   }
-  private async loadBundles(id: string) {
+  private async bundleChain(id: string) {
     const chain = await this.client.query(`WITH RECURSIVE chain AS (
       SELECT id,parent_id,workspace_key,bundle_hash,0 AS depth FROM checkpoints WHERE session_id=$1 AND id=$2 AND bundle_hash IS NOT NULL
       UNION ALL SELECT c.id,c.parent_id,c.workspace_key,c.bundle_hash,p.depth+1 FROM checkpoints c
       JOIN chain p ON c.id=p.parent_id WHERE c.session_id=$1
     ) SELECT * FROM chain ORDER BY depth DESC`, [this.state.id, id]);
-    if (chain.rowCount) await this.bundles.load(chain.rows, (key, file) => this.objects.download(key, file));
+    return chain.rows;
   }
   async committed(id = this.state.checkpoint?.id) {
     this.assertOwned();
@@ -145,7 +148,7 @@ export class PostgresSessionStore implements SessionPersistence {
     const archive = join(this.directory, `${id}-${randomUUID()}.tar`);
     try {
       if (row.bundle_hash) {
-        if (!this.bundles.has(id)) await this.loadBundles(id);
+        if (!this.bundles.has(id)) await this.bundles.load(await this.bundleChain(id), (key, file) => this.objects.download(key, file));
         await this.bundles.extract(id, archive);
       } else await this.objects.download(row.workspace_key, archive);
       const history = await this.objects.text(row.history_key);
