@@ -83,4 +83,11 @@ test("real saved workspace survives reload, answers a question, exports the patc
     }),
   ).toHaveCount(1);
   await expect(page.getByLabel("Message Zuse")).toBeEnabled();
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  const initial = page.getByRole("option", { name: /initial workspace import/ });
+  await page.getByRole("combobox", { name: "Checkpoint" }).selectOption({
+    value: (await initial.getAttribute("value"))!,
+  });
+  await page.getByRole("button", { name: "Restore", exact: true }).click();
+  await expect(page.getByText(/Restored files and agent context/)).toBeVisible();
 });

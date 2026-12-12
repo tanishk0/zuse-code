@@ -1,12 +1,15 @@
 // Coordinates chat, clarification, cancellation and immutable review while preserving the ongoing product session.
 import { useEffect, useRef, useState } from "react";
-import { api } from "../../lib/api";
+import { api, submitInstruction } from "../../lib/api";
 import { Brand } from "../../components/Brand";
 import { Icon } from "../../components/Icon";
+import { Modal } from "../../components/Modal";
 import { ReviewPanel } from "../reviews/ReviewPanel";
 import { QuestionForm } from "./components/QuestionForm";
 import { Timeline } from "./Timeline";
 import { useSession } from "./hooks/useSession";
+
+type Version = { id: string; reason: string; created_at: string };
 
 export function SessionView({
   id,
@@ -27,6 +30,10 @@ export function SessionView({
     [busy, setBusy] = useState(false),
     [error, setError] = useState(initialError ?? ""),
     [stopping, setStopping] = useState(false);
+  const [history, setHistory] = useState<{
+    expected: string;
+    versions: Version[];
+  }>();
   const timeline = useRef<HTMLDivElement>(null),
     pinned = useRef(true);
   const question = questions.find((q) => q.status === "pending"),
@@ -61,7 +68,7 @@ export function SessionView({
     if (!instruction.trim() || live || question) return;
     const value = instruction.trim();
     await perform(async () => {
-      await api(`/sessions/${id}/runs`, "POST", { instruction: value });
+      await submitInstruction(id, value);
       setInstruction("");
       pinned.current = true;
     });
@@ -92,6 +99,21 @@ export function SessionView({
             </span>
           </div>
           <button
+            className="quiet"
+            style={{ marginLeft: "auto" }}
+            disabled={busy || !!live || !!question || !session.checkpoint_id}
+            onClick={() =>
+              void perform(async () => {
+                const versions = await api<Version[]>(
+                  `/sessions/${id}/checkpoints`,
+                );
+                setHistory({ expected: session.checkpoint_id, versions });
+              })
+            }
+          >
+            History
+          </button>
+          <button
             className={`quiet ${reviewing ? "selected" : ""}`}
             onClick={() => setReviewing((v) => !v)}
           >
@@ -99,6 +121,69 @@ export function SessionView({
             Review
           </button>
         </header>
+        {history && (
+          <Modal
+            title="Restore checkpoint"
+            close={() => !busy && setHistory(undefined)}
+          >
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                const target = new FormData(event.currentTarget).get("target");
+                void perform(async () => {
+                  await api(`/sessions/${id}/restore`, "POST", {
+                    target,
+                    expected: history.expected,
+                  });
+                  setReviewing(false);
+                  setHistory(undefined);
+                });
+              }}
+            >
+              <p>
+                Restore the files and agent context together. All runs stay in
+                the timeline. Published changes stay on GitHub.
+              </p>
+              <label>
+                Checkpoint
+                <select name="target" required defaultValue="">
+                  <option value="" disabled>
+                    Choose a saved version
+                  </option>
+                  {history.versions.map((version) => (
+                    <option
+                      key={version.id}
+                      value={version.id}
+                      disabled={version.id === history.expected}
+                    >
+                      {new Date(version.created_at).toLocaleString()} ·{" "}
+                      {version.reason}
+                      {version.id === history.expected ? " (current)" : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {error && (
+                <p className="notice error" role="alert">
+                  {error}
+                </p>
+              )}
+              <div className="row end">
+                <button
+                  type="button"
+                  className="quiet"
+                  disabled={busy}
+                  onClick={() => setHistory(undefined)}
+                >
+                  Cancel
+                </button>
+                <button className="primary" disabled={busy}>
+                  Restore
+                </button>
+              </div>
+            </form>
+          </Modal>
+        )}
         {data.error && (
           <p className="notice error connection-notice" role="alert">
             {data.error} Your run continues independently of this browser.
