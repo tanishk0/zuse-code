@@ -1,12 +1,10 @@
 // Creates owner-private immutable review artifacts, exports exact patches and reports recorded command evidence without inventing tests.
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
 import { parseSessionEntries, SessionManager } from "@earendil-works/pi-coding-agent";
 import { transaction } from "../db/database.js";
 import { HttpError, Repository } from "../db/repository.js";
 import { ObjectStorage } from "../storage/s3.js";
 import { PostgresSessionStore } from "../sessions/postgres-store.js";
-import { fileHash } from "../sessions/store.js";
 import { Budgets, lockQuota } from "../quotas/budgets.js";
 import { quotaSettings } from "../quotas/config.js";
 import { buildReview } from "./build.js";
@@ -31,8 +29,7 @@ export class ReviewService {
       }); reserved = true;
       const row = await this.repository.session(session, owner), saved = await store.committed();
       const initial = (await store.client.query("SELECT * FROM checkpoints WHERE session_id=$1 ORDER BY created_at,id LIMIT 1", [session])).rows[0];
-      const archive = join(store.directory, `${randomUUID()}.tar`); await this.objects.download(initial.workspace_key, archive);
-      if (await fileHash(archive) !== initial.workspace_hash) throw new Error("Initial workspace integrity check failed.");
+      const { archive } = await store.committed(initial.id);
       await transaction(store.client, async () => {
         await lockQuota(store.client);
         const slot = await store.client.query("UPDATE review_builds SET expires_at=now()+interval '6 minutes' WHERE id=$1 AND active AND expires_at>clock_timestamp() RETURNING id", [id]);

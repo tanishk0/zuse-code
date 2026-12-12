@@ -126,6 +126,14 @@ export function createApp(service: SessionService, identities: ReadonlyMap<strin
     await service.remove(owner(request), request.params.id); return reply.code(204).send();
   });
   app.get<{ Params: { id: string } }>("/sessions/:id/history", { schema: { params } }, async (request) => service.history(owner(request), request.params.id));
+  app.get<{ Params: { id: string } }>("/sessions/:id/checkpoints", { schema: { params } }, async (request) => service.checkpoints(owner(request), request.params.id));
+  app.post<{ Params: { id: string }; Body: { target: string; expected: string } }>("/sessions/:id/restore", { schema: { params, body: {
+    type: "object", required: ["target", "expected"], additionalProperties: false,
+    properties: { target: params.properties.id, expected: params.properties.id },
+  } } }, async (request, reply) => {
+    await service.restore(owner(request), request.params.id, request.body.target, request.body.expected);
+    return reply.code(204).send();
+  });
   app.post<{ Params: { id: string } }>("/sessions/:id/reviews", { schema: { params } }, async (request, reply) => reply.code(201).send(await service.reviews.create(owner(request), request.params.id)));
   app.get<{ Params: { id: string } }>("/sessions/:id/reviews", { schema: { params } }, async (request) => service.reviews.list(owner(request), request.params.id));
   app.get<{ Params: { id: string } }>("/sessions/:id/publications", { schema: { params } }, async (request) => service.publishing.list(owner(request), request.params.id));
@@ -149,11 +157,11 @@ export function createApp(service: SessionService, identities: ReadonlyMap<strin
     type: "object", required: ["answer"], additionalProperties: false, properties: { answer: { type: "string", minLength: 1, maxLength: 8000, pattern: "\\S" } },
   } } }, async (request, reply) => reply.code(202).send({ run_id: await service.answer(owner(request), request.params.id, request.body.answer) }));
   app.get<{ Params: { id: string } }>("/sessions/:id/runs", { schema: { params } }, async (request) => service.repository.runs(request.params.id, owner(request)));
-  app.post<{ Params: { id: string }; Body: { instruction: string } }>("/sessions/:id/runs", { schema: { params, body: {
+  app.post<{ Params: { id: string }; Body: { instruction: string; requestId?: string } }>("/sessions/:id/runs", { schema: { params, body: {
     type: "object", required: ["instruction"], additionalProperties: false,
-    properties: { instruction: { type: "string", minLength: 1, maxLength: 32000, pattern: "\\S" } },
+    properties: { instruction: { type: "string", minLength: 1, maxLength: 32000, pattern: "\\S" }, requestId: params.properties.id },
   } } }, async (request, reply) => {
-    const id = await service.start(owner(request), request.params.id, request.body.instruction);
+    const id = await service.start(owner(request), request.params.id, request.body.instruction, request.body.requestId);
     return reply.code(202).send({ run_id: id });
   });
   app.get<{ Params: { id: string } }>("/runs/:id", { schema: { params } }, async (request) => service.repository.run(request.params.id, owner(request)));

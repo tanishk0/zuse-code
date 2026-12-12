@@ -80,7 +80,7 @@ export class SessionService {
     if (!path) throw new HttpError(409, "The initial import was interrupted. Restore this session's trusted workspace alias to retry it.");
     return this.initialize(owner, row.id, () => DockerSandbox.create(path, { sessionId: row.id }));
   }
-  async start(owner: string, id: string, instruction: string) {
+  async start(owner: string, id: string, instruction: string, requestId?: string) {
     if (this.closing) throw new HttpError(503, "Server is shutting down.");
     let row = await this.repository.session(id, owner);
     if (row.repository) {
@@ -88,12 +88,13 @@ export class SessionService {
       await this.github.recheck(owner, row.repository as RepositorySource);
     }
     if (row.status !== "ready") row = await this.restoreInitialization(owner, row);
-    return submitRun(this.repository, owner, id, instruction, this.model);
+    return submitRun(this.repository, owner, id, instruction, this.model, requestId);
   }
   async history(owner: string, id: string) {
     // Read-only history does not take the execution lock and can be inspected during a run.
     const row = await this.repository.session(id, owner);
-    const run = (await this.repository.pool.query("SELECT history_key,history_hash FROM runs WHERE session_id=$1 AND history_key IS NOT NULL ORDER BY created_at DESC LIMIT 1", [id])).rows[0];
+    const run = (await this.repository.pool.query(`SELECT history_key,history_hash FROM runs WHERE session_id=$1 AND history_key IS NOT NULL
+      AND ($2::timestamptz IS NULL OR created_at>$2) ORDER BY created_at DESC LIMIT 1`, [id, row.restored_at])).rows[0];
     let key = run?.history_key;
     let hash = run?.history_hash;
     if (!key && row.checkpoint_id) {
@@ -126,6 +127,33 @@ export class SessionService {
       await this.github.recheck(owner, session.repository as RepositorySource);
     }
     return answerQuestion(this.repository, owner, question, answer, this.model);
+  }
+  async checkpoints(owner: string, id: string) {
+    await this.repository.session(id, owner);
+    return (await this.repository.pool.query("SELECT id,reason,created_at FROM checkpoints WHERE session_id=$1 ORDER BY created_at DESC,id DESC", [id])).rows;
+  }
+  async restore(owner: string, id: string, target: string, expected: string) {
+    const session = await this.repository.session(id, owner);
+    if (session.repository) {
+      if (!this.github) throw new HttpError(503, "GitHub integration is not configured.");
+      await this.github.recheck(owner, session.repository);
+    }
+    const store = await PostgresSessionStore.open(this.repository, this.objects, id, owner);
+    try {
+      if (store.state.checkpoint?.id !== expected) throw new HttpError(409, "Workspace changed. Refresh before restoring.");
+      const found = await store.client.query("SELECT 1 FROM checkpoints WHERE session_id=$1 AND id=$2", [id, target]);
+      if (!found.rowCount) throw new HttpError(404, "Checkpoint not found.");
+      const { checkpoint } = await store.committed(target);
+      await transaction(store.client, async () => {
+        await store.client.query("SELECT id FROM sessions WHERE id=$1 FOR UPDATE", [id]);
+        const busy = await store.client.query(`SELECT 1 FROM runs WHERE session_id=$1 AND status IN ('queued','running','waiting_for_user')
+          UNION ALL SELECT 1 FROM publications WHERE session_id=$1 AND status IN ('queued','running')`, [id]);
+        if (busy.rowCount) throw new HttpError(409, "Finish active work before restoring.");
+        const changed = await store.client.query(`UPDATE sessions SET checkpoint_id=$2,restored_at=now(),updated_at=now(),recovery=$3
+          WHERE id=$1 AND checkpoint_id=$4 AND status='ready'`, [id, target, `Restored files and agent context from ${checkpoint.createdAt}. The timeline still shows all runs.`, expected]);
+        if (!changed.rowCount) throw new HttpError(409, "Workspace changed. Refresh before restoring.");
+      });
+    } finally { await store.close(); }
   }
   async remove(owner: string, id: string) {
     await this.repository.session(id, owner, true);
