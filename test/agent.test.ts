@@ -6,11 +6,17 @@ import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { createMinimalAgent } from "../src/agent.js";
 import { loadConfig, type AgentConfig } from "../src/config.js";
-import type { AgentEvent } from "../src/events.js";
+import { redact, type AgentEvent } from "../src/events.js";
 
 interface RequestBody { messages: Array<{ role: string; content?: unknown; tool_call_id?: string }> }
+
+function toolDiagnostics(events: AgentEvent[], config: AgentConfig) {
+  return events.flatMap((event) => event.type === "tool.completed" && event.isError
+    ? [`${event.name}: ${redact(event.text, config.apiKey).slice(-500)}`] : []).join("\n");
+}
 
 function respond(response: ServerResponse, text: string) {
   response.writeHead(200, { "content-type": "text/event-stream" });
@@ -86,7 +92,7 @@ test("real Pi loop reads, edits, runs a check, and keeps follow-up context", { t
     assert.match(await readFile(join(h.workspace, "sum.mjs"), "utf8"), /return a \+ b/);
     const completed = events.filter((event) => event.type === "tool.completed");
     assert.deepEqual(completed.map((event) => event.name), ["read", "edit", "bash"]);
-    assert.ok(completed.every((event) => !event.isError));
+    assert.ok(completed.every((event) => !event.isError), toolDiagnostics(events, h.config));
     assert.ok(completed.some((event) => event.name === "bash" && /pass 1/.test(event.text)), JSON.stringify(completed));
     assert.ok(events.some((event) => event.type === "assistant.delta"));
     assert.equal(await h.agent.prompt("What did you change?", () => {}), "completed");
@@ -120,6 +126,7 @@ test("a repeated tool loop stops before another provider call and follow-ups can
   try {
     assert.equal(await h.agent.prompt("Inspect the fixture.", (event) => events.push(event)), "failed");
     assert.equal(requests, 3, "the loop must not consume a fourth model request");
+    assert.match(toolDiagnostics(events, h.config), /identical-error/);
     assert.match(JSON.stringify(events.at(-1)), /Stopped a tool loop/);
     assert.equal(await h.agent.prompt("Use a different approach.", () => {}), "completed");
     assert.equal(requests, 4);
@@ -138,7 +145,7 @@ test("successful repeated reads do not stop a legitimate task", { timeout: 15000
     assert.equal(requests, 7);
     const completed = events.filter((event) => event.type === "tool.completed");
     assert.equal(completed.length, 6);
-    assert.ok(completed.every((event) => !event.isError));
+    assert.ok(completed.every((event) => !event.isError), toolDiagnostics(events, h.config));
   } finally { await h.close(); }
 });
 
@@ -146,13 +153,15 @@ test("changing install flags cannot bypass the offline dependency loop guard", {
   let requests = 0;
   const h = await harness((_body, response) => {
     requests++;
+    if (requests > 5) return respond(response, "Unexpected sixth request.");
     if (requests % 2 === 0) callTool(response, "read", { path: "sum.mjs" });
     else callTool(response, "bash", { command: `printf 'ENOTCACHED\\nSandbox capability: networking is disabled.\\nattempt ${requests}\\n'; exit 1` });
   });
   const events: AgentEvent[] = [];
   try {
-    assert.equal(await h.agent.prompt("Finish the dependency-dependent task.", (event) => events.push(event)), "failed");
-    assert.equal(requests, 5, "successful inspections must not mask repeated offline installation failures");
+    const status = await h.agent.prompt("Finish the dependency-dependent task.", (event) => events.push(event));
+    assert.equal(requests, 5, `Expected the third offline failure to stop the loop.\n${toolDiagnostics(events, h.config)}`);
+    assert.equal(status, "failed");
     assert.match(JSON.stringify(events.at(-1)), /dependency installation attempts require registry access/);
   } finally { await h.close(); }
 });
@@ -183,20 +192,42 @@ test("legacy run-duration settings do not interrupt an active model response", {
 });
 
 test("cancellation propagates to a running Bash tool", { timeout: 15000 }, async () => {
-  const h = await harness((_body, response) => callTool(response, "bash", { command: "sleep 30", timeout: 40 }));
+  const h = await harness((_body, response) => {
+    if (h.requests.length > 1) return respond(response, "Unexpected request after Bash.");
+    callTool(response, "bash", {
+      command: `node -e 'console.log("ready:" + process.pid); setTimeout(() => {}, 30000)'`,
+      timeout: 10,
+    });
+  });
   const controller = new AbortController();
   const events: AgentEvent[] = [];
-  let cancelTimer: ReturnType<typeof setTimeout> | undefined;
+  let pid: number | undefined;
   try {
     const status = await h.agent.prompt("Run the command", (event) => {
       events.push(event);
-      if (event.type === "tool.started") cancelTimer = setTimeout(() => controller.abort(), 200);
+      if (event.type === "tool.output" && !pid) {
+        const ready = /ready:(\d+)\s/.exec(event.text);
+        if (ready) {
+          pid = Number(ready[1]);
+          controller.abort();
+        }
+      }
     }, controller.signal);
+    assert.ok(pid, `Bash child never reported ready.\n${toolDiagnostics(events, h.config)}`);
     assert.equal(status, "cancelled");
     assert.ok(events.some((event) => event.type === "tool.completed" && event.name === "bash" && event.isError));
     assert.equal(h.requests.length, 1);
+    // Signal 0 probes existence without sending a signal to the child.
+    const alive = () => {
+      try { process.kill(pid!, 0); return true; }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+        throw error;
+      }
+    };
+    for (let i = 0; i < 40 && alive(); i++) await delay(50);
+    assert.equal(alive(), false, "Bash child survived cancellation");
   } finally {
-    clearTimeout(cancelTimer);
     await h.close();
   }
 });
