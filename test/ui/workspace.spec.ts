@@ -300,6 +300,55 @@ test("repository selection creates the correct independent session and starts th
     page.getByRole("heading", { name: "Fix the parser edge case" }),
   ).toBeVisible();
 });
+test("switching to public while repositories load releases the branch button", async ({ page }) => {
+  await fixture(page, { empty: true });
+  const url = "**/github/installations/7/repositories?**";
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(url, async (route) => {
+    await pending;
+    await route.fallback();
+  });
+  await page.goto("/");
+  const connection = page.getByLabel("GitHub connection");
+  const started = page.waitForRequest(url);
+  await connection.selectOption("7");
+  await started;
+  await connection.selectOption("");
+  release();
+  await page.getByPlaceholder("owner/repository or GitHub URL").fill("tanis/public");
+  await page.getByRole("button", { name: "Load branches" }).click();
+  await expect(page.getByRole("combobox", { name: "Branch", exact: true })).toHaveValue("main");
+});
+
+test("changing repositories cancels stale branch results", async ({ page }) => {
+  await fixture(page, { empty: true });
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  const url = "**/github/branches?**";
+  await page.route(url, async (route) => {
+    if (!route.request().url().includes("old-repo")) return route.fallback();
+    await pending;
+    await route.fulfill({ json: { branches: [{ name: "obsolete" }], nextPage: null } });
+  });
+  await page.goto("/");
+  const repo = page.getByPlaceholder("owner/repository or GitHub URL");
+  const load = page.getByRole("button", { name: "Load branches" });
+  await repo.fill("tanis/old-repo");
+  const started = page.waitForRequest(url);
+  await load.click();
+  const stale = await started;
+  await repo.fill("tanis/new-repo");
+  await expect(load).toBeEnabled();
+  await load.click();
+  const branch = page.getByRole("combobox", { name: "Branch", exact: true });
+  await expect(branch).toHaveValue("main");
+  release();
+  expect(await stale.response()).toBeNull();
+  await expect(branch).toHaveValue("main");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
 test("branded new-task form supports public repositories and narrow screens", async ({
   page,
 }, info) => {
@@ -735,6 +784,55 @@ test("an existing GitHub session reopens its requested chat directly", async ({
   ).toHaveCount(0);
   await expect(page).toHaveURL(`/chat/${sid}`);
 });
+test("scrolling up pages through history without moving the reader or losing new turns", async ({ page }) => {
+  await fixture(page);
+  const turn = (n: number) => ({ id: String(n), instruction: `Turn ${n}`, status: "completed" });
+  const runs = Array.from({ length: 41 }, (_, i) => turn(i + 1));
+  let fail = true;
+  await page.route(`**/sessions/${sid}/runs?*`, async route => {
+    const query = new URL(route.request().url()).searchParams;
+    const before = query.get("before");
+    if (before && fail) {
+      fail = false;
+      return route.fulfill({ status: 503, json: { error: "Try again" } });
+    }
+    const end = before ? runs.findIndex(r => r.id === before) : runs.length;
+    await route.fulfill({ json: runs.slice(Math.max(0, end - Number(query.get("limit"))), end) });
+  });
+  const reads = new Set<string>();
+  await page.route("**/runs/*/events?*", async route => {
+    const url = new URL(route.request().url());
+    const id = url.pathname.split("/")[2]!;
+    reads.add(id);
+    const after = Number(url.searchParams.get("after"));
+    const count = id === "1" && !after ? 1000 : 1;
+    await route.fulfill({ json: Array.from({ length: count }, (_, i) => ({
+      sequence: String(after + i + 1), type: "assistant.delta",
+      payload: { text: count === 1 ? `Reply ${id}` : " " },
+    })) });
+  });
+  await page.goto(`/chat/${sid}`);
+  await expect(page.getByText("Reply 22", { exact: true })).toBeVisible();
+  expect(reads.size).toBe(20);
+  const timeline = page.locator(".timeline");
+  const top = () => timeline.evaluate(node => { node.scrollTop = 0; });
+  await top();
+  const retry = page.getByRole("button", { name: /earlier messages. Retry/ });
+  await expect(retry).toBeVisible();
+  const anchor = page.getByText("Turn 22", { exact: true });
+  const y = (await anchor.boundingBox())!.y;
+  await retry.click();
+  await expect(page.locator(".turn")).toHaveCount(40);
+  expect((await anchor.boundingBox())!.y).toBeCloseTo(y, 0);
+  runs.push(turn(42));
+  await expect(page.getByText("Reply 42")).toBeVisible();
+  expect((await anchor.boundingBox())!.y).toBeCloseTo(y, 0);
+  await top();
+  await expect(page.getByText("Reply 1", { exact: true })).toBeVisible();
+  await expect(page.locator(".user-message p")).toHaveText(runs.map(r => r.instruction));
+  await expect(page.getByRole("button", { name: "Load earlier messages" })).toHaveCount(0);
+});
+
 test("replayed activity stays unique across refresh, reconnect and stopping", async ({
   page,
 }) => {

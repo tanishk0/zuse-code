@@ -19,6 +19,7 @@ import type { AgentConfig } from "../../src/config.js";
 import { AgentWorker } from "../../src/jobs/worker.js";
 import { jobSettings } from "../../src/jobs/config.js";
 import { inventoryStorage } from "../../src/quotas/inventory.js";
+import { cleanStorage } from "../../src/storage/cleanup.js";
 
 function reply(res: ServerResponse, tool?: { name: string; args: object }, text = "Task complete.") {
   const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: `call-${randomUUID()}`, type: "function",
@@ -74,7 +75,7 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
   const sessionIds: string[] = [];
   try {
     await migrate(pool); await migrate(pool); await objects.initialize();
-    assert.equal((await pool.query("SELECT count(*) FROM schema_migrations")).rows[0].count, "8");
+    assert.equal((await pool.query("SELECT count(*) FROM schema_migrations")).rows[0].count, "9");
     await repository.user(owner); await repository.user(other);
     await worker.start();
     assert.equal((await app.inject({ url: "/sessions" })).statusCode, 401);
@@ -204,11 +205,34 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
     assert.deepEqual((await app.inject({ url: `/sessions/${id}/history`, headers })).json(), []);
     assert.equal((await restore(latest, initial)).statusCode, 204);
     assert.match((await app.inject({ url: `/sessions/${id}/history`, headers })).body, /orchid-api-93/);
+    // All 101 rows share a timestamp. Inserting another run between reads must not shift the boundary.
+    await pool.query(`INSERT INTO runs(id,session_id,instruction,status)
+      SELECT gen_random_uuid(),$1,'page ' || i,'completed' FROM generate_series(1,101) i`, [id]);
+    const url = `/sessions/${id}/runs`;
+    const recent = (await app.inject({ url, headers })).json();
+    assert.equal(recent.length, 100);
+    await pool.query("INSERT INTO runs(id,session_id,instruction,status) VALUES(gen_random_uuid(),$1,'newer','completed')", [id]);
+    const olderUrl = `${url}?before=${recent[0].id}&limit=1`;
+    const older = (await app.inject({ url: olderUrl, headers })).json();
+    assert.equal(older.length, 1);
+    assert.equal(new Set([...older, ...recent].map(r => r.instruction)).size, 101);
+    assert.match(older[0].instruction, /^page /);
+    assert.equal((await app.inject({ url: olderUrl, headers: otherHeaders })).statusCode, 404);
+    assert.equal((await app.inject({ url: url + "?limit=101", headers })).statusCode, 400);
     const renamed = await app.inject({ method: "PATCH", url: `/sessions/${id}`, headers, payload: { title: "Renamed" } });
     assert.equal(renamed.json().title, "Renamed");
     assert.equal((await app.inject({ method: "DELETE", url: `/sessions/${id}`, headers: otherHeaders })).statusCode, 404);
+    const removeSession = objects.removeSession.bind(objects);
+    objects.removeSession = async () => { throw new Error("storage unavailable"); };
     const deleted = await app.inject({ method: "DELETE", url: `/sessions/${id}`, headers });
-    assert.equal(deleted.statusCode, 204, deleted.body);
+    assert.equal(deleted.statusCode, 202, deleted.body);
+    assert.equal((await app.inject({ url: `/sessions/${id}`, headers })).statusCode, 404);
+    assert.ok((await pool.query("SELECT 1 FROM stored_objects WHERE session_id=$1", [id])).rowCount);
+    objects.removeSession = removeSession;
+    await cleanStorage(repository, objects, message => assert.fail(message));
+    assert.ok((await repository.session(id, owner, true)).cleanup_completed_at);
+    assert.equal((await objects.inventorySession(id)).length, 0);
+    assert.equal((await pool.query("SELECT 1 FROM stored_objects WHERE session_id=$1", [id])).rowCount, 0);
     assert.equal((await app.inject({ method: "DELETE", url: `/sessions/${id}`, headers })).statusCode, 204);
     assert.equal((await app.inject({ url: `/sessions/${id}`, headers })).statusCode, 404);
     assert.equal((await objects.client.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: `sessions/${id}/` }))).KeyCount, 0);

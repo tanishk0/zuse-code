@@ -1,5 +1,5 @@
 // Coordinates chat, clarification, cancellation and immutable review while preserving the ongoing product session.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, submitInstruction } from "../../lib/api";
 import { Brand } from "../../components/Brand";
 import { Icon } from "../../components/Icon";
@@ -36,15 +36,26 @@ export function SessionView({
   }>();
   const timeline = useRef<HTMLDivElement>(null),
     pinned = useRef(true);
+  const anchor = useRef<{ turn: HTMLElement; top: number } | null>(null);
   const question = questions.find((q) => q.status === "pending"),
     last = runs.at(-1);
+  const activity = live && events[live.id]?.at(-1);
   useEffect(() => {
     if (initialError) setError(initialError);
   }, [initialError]);
   useEffect(() => {
     if (initialInstruction) setInstruction(initialInstruction);
   }, [initialInstruction]);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const node = timeline.current;
+    const turn = node?.querySelector<HTMLElement>(".turn");
+    if (!node || !turn) return;
+    const previous = anchor.current;
+    if (previous?.turn.isConnected && !pinned.current)
+      node.scrollTop += previous.turn.offsetTop - previous.top;
+    anchor.current = { turn, top: turn.offsetTop };
+  }, [runs[0]?.id, data.hasOlder]);
+  useLayoutEffect(() => {
     if (pinned.current && timeline.current)
       timeline.current.scrollTop = timeline.current.scrollHeight;
   }, [events, runs.length, question?.id]);
@@ -197,12 +208,31 @@ export function SessionView({
           ref={timeline}
           onScroll={() => {
             const node = timeline.current;
-            if (node)
-              pinned.current =
-                node.scrollHeight - node.scrollTop - node.clientHeight < 100;
+            if (!node) return;
+            pinned.current =
+              node.scrollHeight - node.scrollTop - node.clientHeight < 100;
+            if (
+              !pinned.current &&
+              node.scrollTop < 100 &&
+              data.olderStatus === "idle"
+            )
+              void data.loadOlder();
           }}
         >
           <div className="timeline-inner">
+            {data.hasOlder && (
+              <button
+                className="quiet older-turns"
+                disabled={data.olderStatus === "loading"}
+                onClick={() => void data.loadOlder()}
+              >
+                {data.olderStatus === "loading"
+                  ? "Loading earlier messages…"
+                  : data.olderStatus === "error"
+                    ? "Couldn’t load earlier messages. Retry"
+                    : "Load earlier messages"}
+              </button>
+            )}
             {!runs.length && (
               <div className="empty-chat">
                 <Brand iconOnly className="agent-mark large" />
@@ -218,7 +248,9 @@ export function SessionView({
                 <span className="status-dot running" />
                 {live.status === "queued"
                   ? "Waiting for a worker"
-                  : "Working in your sandbox"}
+                  : activity?.type === "model.retry"
+                    ? activity.payload.text
+                    : "Working in your sandbox"}
                 <span className="muted small">{data.connection}</span>
               </div>
             )}
