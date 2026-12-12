@@ -88,12 +88,26 @@ Use **History → Restore** in an idle session to restore files and agent contex
 together. The timeline, later checkpoints and published GitHub changes remain
 available. New work continues from the selected version.
 
-Migration 007 runs with `npm start`. For separately managed services, apply
+Migrations run with `npm start`. For separately managed services, apply
 `npm run db:migrate` before starting the API and worker. Existing TAR checkpoints
 remain readable. New checkpoints commit the TAR as a single binary file in a
 private Git repository. S3 stores an initial Git bundle followed by incremental
 bundles. Git decides when to delta-compress the file. Restoring a version needs
-its ancestor bundles, so keep them together. Pi history is still saved separately.
+its ancestor bundles. Pi history is still saved separately.
+
+**Retention (migration 009).** The worker keeps the latest 20 checkpoints per
+session by default. Set `ZUSE_RETAINED_CHECKPOINTS` before starting the worker
+to change this, including for existing sessions. These are checkpoints, not
+messages. Older restore points can expire. The original import, current version,
+versions referenced by reviews or questions, and required Git ancestors stay
+available. New chains periodically restart from the first bundle to allow pruning.
+
+The worker checks idle sessions for unreferenced uploads and abandoned quota
+reservations. It waits at least an hour from ledger registration before removing
+these objects. Deleting a session hides it immediately and attempts full object
+cleanup without that delay. The worker retries incomplete deletions. Quota is
+released only after storage confirms removal. Database records such as run
+instructions and events remain soft-deleted. Local filesystem sessions are unchanged.
 
 Old filesystem sessions remain untouched. To use the Phase 3 adapter explicitly:
 

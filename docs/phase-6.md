@@ -62,8 +62,12 @@ All limits are positive configurable integers; see `.env.example`.
 These provider settings are local protection defaults, not a verified entitlement
 for the configured NVIDIA key. NVIDIA says rates vary by model/account and directs
 users to their account on build.nvidia.com: [official NVIDIA FAQ](https://forums.developer.nvidia.com/t/nvidia-nim-faq/300317).
-An upstream 429 fails the request without automatic SDK retries. The user can
-send a new instruction later; edits are never automatically replayed.
+Before the first model output, the worker retries a connection failure, idle
+timeout, HTTP 408, 429 or 500–504 up to twice. Delays start at 1 and 2 seconds
+and respect longer Retry-After values. A requested wait over two minutes ends
+the attempt without retrying early. Stop interrupts the wait. Each attempt
+checks the run lease, request rate, concurrency and token budget again.
+Partial responses and tool executions are never replayed.
 
 ## Accounting and failures
 
@@ -84,7 +88,8 @@ ineligible under the hourly allowance; raise the allowance or lower that cap.
 
 On successful completion, the gateway commits Pi's reported total token usage
 before delivering the final model response. This includes cached tokens counted
-by Pi's total. Missing/zero usage, errors, cancellation and uncertain disconnections
+by Pi's total. Explicit HTTP 429 rejections count toward RPM with zero tokens.
+Other missing/zero usage, errors, cancellation and uncertain disconnections
 retain the full reservation. Reconciliation is idempotent. A process crash keeps
 that charge. Active model calls renew a separate fenced reservation lease every
 10 seconds or sooner. A crashed call's provider slot closes after its last lease
@@ -119,8 +124,9 @@ checkpoint cannot refund capacity and then keep orphan objects for free.
 Deleting a session releases its ledger entries only after S3 prefix deletion
 succeeds. Initializing sessions count toward capacity until they become ready
 or failed. Abandoned imports are detected under the session advisory lock, and the
-next instruction retries the original import in the same session. Historical-object
-garbage collection remains deployment work. The direct CLI is outside global sandbox admission.
+next instruction retries the original import in the same session. Migration 009 adds
+worker cleanup of abandoned reservations, superseded histories and expired
+checkpoints. See [storage retention](../README.md#run). The direct CLI is outside global sandbox admission.
 
 `GET /usage` requires normal API authentication and returns only that user's
 tokens, remaining allowance, compute, stored bytes, limits and UTC reset times.

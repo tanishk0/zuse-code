@@ -77,6 +77,8 @@ History includes user-facing text and tool activity; thinking blocks are exclude
 Deletion returns 409 while work is queued or execution holds the session; cancel
 first and wait for cleanup. Phase 5 publishes terminal state after cleanup. Old metadata
 remains soft-deleted for future cleanup; deleted sessions cannot be read or run.
+HTTP 204 confirms storage cleanup. HTTP 202 means deletion was recorded and
+the worker will retry object cleanup automatically.
 
 ## Persistence and execution guarantees
 
@@ -89,8 +91,8 @@ Checkpoint archives and matching Pi JSONL are uploaded under immutable S3 keys
 before a transaction publishes their database pointer. Hashes are verified before
 restoration. Failed object uploads leave the old pointer unchanged. When a database
 COMMIT response is ambiguous, uploaded objects are retained rather than risking
-deletion of a successfully published checkpoint. Unreferenced objects and older
-history/checkpoint versions need a future garbage-collection/retention policy.
+deletion of a successfully published checkpoint. See the [storage retention policy](../README.md#run)
+for cleanup of abandoned uploads and older checkpoint versions.
 
 The app uses disposable OS-temp directories only to stage archive upload/download.
 They are removed when the session store closes. `.zuse/sessions/` is not used by

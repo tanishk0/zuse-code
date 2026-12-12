@@ -111,8 +111,11 @@ Reconnect resumes from its last sequence; duplicate sequences are discarded.
 `Last-Event-ID` is also supported for other clients. Connections last at most 55
 seconds, are capped at five per owner, and close during API shutdown. Status,
 pending questions and publications are polled separately. Reconnecting never
-submits an instruction or replays a tool call. The timeline shows the latest
-100 turns; Pi's saved memory remains independent of this display limit.
+submits an instruction or replays a tool call. The timeline opens on the latest
+20 turns. Scroll toward the top or select **Load earlier messages** to fetch
+another 20. The API accepts `GET /sessions/:id/runs?before=<run UUID>&limit=20`
+and returns turns in chronological order. The cursor is exclusive and the limit
+defaults to 100. Pi's saved memory is independent of the displayed pages.
 
 ## Verify
 
