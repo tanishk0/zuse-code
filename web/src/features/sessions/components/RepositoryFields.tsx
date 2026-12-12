@@ -22,20 +22,15 @@ export function RepositoryFields({
     branches,
     branch,
     setBranch,
-    setBranches,
     workspaces,
     workspace,
     setWorkspace,
     busy,
-    discovering,
+    loadingRepos,
+    loadingBranches,
     name,
     loadBranches,
   } = form;
-
-  function resetBranches() {
-    setBranches([]);
-    setBranch("");
-  }
 
   return (
     <fieldset className="source-fields" disabled={busy}>
@@ -87,10 +82,7 @@ export function RepositoryFields({
               {isPublic ? (
                 <input
                   value={publicRepo}
-                  onChange={(e) => {
-                    setPublicRepo(e.target.value);
-                    resetBranches();
-                  }}
+                  onChange={(e) => setPublicRepo(e.target.value)}
                   placeholder="owner/repository or GitHub URL"
                   autoCapitalize="none"
                   autoComplete="off"
@@ -100,15 +92,12 @@ export function RepositoryFields({
               ) : (
                 <select
                   value={repo}
-                  onChange={(e) => {
-                    setRepo(e.target.value);
-                    resetBranches();
-                  }}
+                  onChange={(e) => setRepo(e.target.value)}
                   required
-                  disabled={discovering}
+                  disabled={loadingRepos}
                 >
                   <option value="">
-                    {discovering
+                    {loadingRepos
                       ? "Finding repositories…"
                       : "GitHub repository"}
                   </option>
@@ -124,10 +113,10 @@ export function RepositoryFields({
             </label>
             <button
               className="quiet load-branches"
-              aria-label={discovering ? "Loading branches" : "Load branches"}
-              aria-busy={discovering}
+              aria-label={loadingBranches ? "Loading branches" : "Load branches"}
+              aria-busy={loadingBranches}
               type="button"
-              disabled={!name || discovering}
+              disabled={!name || loadingBranches || loadingRepos}
               onClick={() => {
                 void loadBranches();
               }}
@@ -136,7 +125,7 @@ export function RepositoryFields({
               <StableLabel
                 idle="Load branches"
                 busy="Loading…"
-                loading={discovering}
+                loading={loadingBranches}
               />
             </button>
           </div>

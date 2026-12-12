@@ -50,8 +50,13 @@
 .timeline {
   flex: 1;
   overflow: auto;
+  overflow-anchor: none;
   min-height: 0;
   scrollbar-gutter: stable;
+}
+.older-turns {
+  display: flex;
+  margin: 0 auto 1rem;
 }
 .timeline-inner {
   max-width: 51.25rem;

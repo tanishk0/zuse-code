@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { allPages, api } from "../../../lib/api";
 import type { Installation, Repo, Session, User } from "../../../types";
 
@@ -31,10 +31,11 @@ export function useNewSession(
   const [instruction, setInstruction] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
-    [discovering, setDiscovering] = useState(false);
+    [loadingRepos, setLoadingRepos] = useState(false),
+    [loadingBranches, setLoadingBranches] = useState(false);
   const isPublic = installation === "",
     name = isPublic ? publicRepo : repo;
-  const [loadedName, setLoadedName] = useState("");
+  const branchRequest = useRef<AbortController | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     void (async () => {
@@ -103,28 +104,38 @@ export function useNewSession(
   useEffect(() => {
     setRepos([]);
     setRepo("");
-    setBranches([]);
-    setBranch("");
+    setLoadingRepos(!!installation);
     if (!installation) return;
     const controller = new AbortController();
-    setDiscovering(true);
     void allPages<Repo>(
       `/github/installations/${installation}/repositories`,
       "repositories",
       controller.signal,
     )
-      .then(setRepos)
+      .then((list) => {
+        if (!controller.signal.aborted) setRepos(list);
+      })
       .catch((e) => {
         if (!controller.signal.aborted) setError((e as Error).message);
       })
       .finally(() => {
-        if (!controller.signal.aborted) setDiscovering(false);
+        if (!controller.signal.aborted) setLoadingRepos(false);
       });
     return () => controller.abort();
   }, [installation]);
-  async function loadBranches() {
+  useEffect(() => {
+    setBranches([]);
+    setBranch("");
+    setLoadingBranches(false);
     setError("");
-    setDiscovering(true);
+    return () => branchRequest.current?.abort();
+  }, [installation, name]);
+  async function loadBranches() {
+    branchRequest.current?.abort();
+    const controller = new AbortController();
+    branchRequest.current = controller;
+    setError("");
+    setLoadingBranches(true);
     setBranches([]);
     setBranch("");
     try {
@@ -132,9 +143,10 @@ export function useNewSession(
       const list = await allPages<{ name: string }>(
         `/github/branches?fullName=${encodeURIComponent(fullName)}${installation ? `&installationId=${installation}` : ""}`,
         "branches",
+        controller.signal,
       );
+      if (controller.signal.aborted) return;
       setBranches(list);
-      setLoadedName(fullName);
       setBranch(
         list.find(
           (b) =>
@@ -147,9 +159,9 @@ export function useNewSession(
       );
       if (!list.length) setError("This repository has no branches.");
     } catch (e) {
-      setError((e as Error).message);
+      if (!controller.signal.aborted) setError((e as Error).message);
     } finally {
-      setDiscovering(false);
+      if (!controller.signal.aborted) setLoadingBranches(false);
     }
   }
   async function submit(event: React.SubmitEvent) {
@@ -157,7 +169,7 @@ export function useNewSession(
     setBusy(true);
     setError("");
     try {
-      if (!user.development && repositoryName(name) !== loadedName)
+      if (!user.development && !branch)
         throw new Error(
           "Load branches for the selected repository before starting.",
         );
@@ -205,10 +217,10 @@ export function useNewSession(
     setInstruction,
     error,
     busy,
-    discovering,
+    loadingRepos,
+    loadingBranches,
     isPublic,
     name,
-    setBranches,
     loadBranches,
     submit,
   };
