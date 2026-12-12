@@ -1,5 +1,5 @@
 #!/bin/bash
-# Preserve the exact base commit for the official verifier, but discard other refs and objects.
+# Preservescard other refs and objec the exact base commit for the official verifier, but dits.
 set -euo pipefail
 cd /testbed
 test "$(git rev-parse --show-toplevel)" = /testbed

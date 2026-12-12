@@ -15,6 +15,7 @@ from .runner import digest_tree
 CATALOG = ROOT / "evals/catalog/zuse-v1.json"
 WORK = CACHE / "zuse-v1"
 RECIPE_VERSION = 1
+QUIXBUGS_GRADER_VERSION = 2
 SEED = "zuse-eval-v1-2026-12"
 DEPENDENCIES = "pytest==8.4.1 numpy==2.2.6 pytest-timeout==2.4.0"
 SOURCES = {
@@ -56,7 +57,7 @@ def write_catalog_report(catalog):
         "Each accepted task has two real Harbor/Docker control trials: reference reward 1 and no-op reward 0, both valid and without trial errors.",
         "These controls validate the tasks and grader setup. They do not measure Zuse/model performance or prove repeated-run stability.", "",
         "The default smoke run uses the first three development tasks from each source. Full runs use every row below.",
-        "Only setup/bootstrap changes were made; upstream buggy code, reference fixes and Python assertions/helpers are unchanged.", "",
+        "Setup/bootstrap is normalized. QuixBugs' one-line check uses a controller-held original; buggy code, reference fixes, assertions and diff helpers are unchanged.", "",
         "[Machine-readable catalog and control result paths](zuse-v1.json) · [Selection and preparation rules](README.md)", "",
         "| Task ID | Function | Category | Split | Reference | Untouched |",
         "|---|---|---|---|---:|---:|"]
@@ -73,7 +74,10 @@ def normalize_package(upstream, source, upstream_name, content_hash, recipe):
     name = upstream_name.rsplit("/", 1)[-1]
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", name):
         raise ValueError("Unsafe upstream task name")
-    recipe_id = hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest()[:16]
+    source_recipe = dict(recipe)
+    if source == "quixbugs":
+        source_recipe["quixbugs_grader_version"] = QUIXBUGS_GRADER_VERSION
+    recipe_id = hashlib.sha256(json.dumps(source_recipe, sort_keys=True).encode()).hexdigest()[:16]
     target = WORK / recipe_id / "tasks" / source / name
     marker = target / "zuse-provenance.json"
     if marker.exists():
@@ -96,6 +100,25 @@ def normalize_package(upstream, source, upstream_name, content_hash, recipe):
         f"WORKDIR {workspace}\n{copy}\n")
     (env / "Dockerfile").write_text(dockerfile, encoding="utf-8", newline="\n")
     (target / "tests/test.sh").write_text(VERIFIER, encoding="utf-8", newline="\n")
+    grader_changes = {}
+    if source == "quixbugs":
+        # Upload the original with hidden tests, after rollout. The agent's working
+        # copy must never determine the baseline used by the one-line-change check.
+        original_name = name.removeprefix("python-") + ".py"
+        original = env / original_name
+        baseline = target / "tests/originals" / original_name
+        baseline.parent.mkdir()
+        shutil.copyfile(original, baseline)
+        test_file = target / "tests/test_outputs.py"
+        test_source = test_file.read_text(encoding="utf-8")
+        old = f'original_path = "/app/{original_name}"'
+        new = f'original_path = "/tests/originals/{original_name}"'
+        if test_source.count(old) != 1:
+            raise ValueError(f"Unexpected QuixBugs baseline assignment: {upstream_name}")
+        test_file.write_text(test_source.replace(old, new), encoding="utf-8", newline="\n")
+        grader_changes = {"version": QUIXBUGS_GRADER_VERSION, "baseline": baseline.relative_to(target).as_posix(),
+            "baseline_sha256": sha256(baseline), "test_outputs_sha256": sha256(test_file),
+            "change": "One-line check compares against controller-held original; assertions and diff helper unchanged."}
     config = (target / "task.toml").read_text(encoding="utf-8")
     config = re.sub(r'^docker_image\s*=.*\n', '', config, flags=re.MULTILINE)
     config = config.replace("[agent]\n", '[agent]\nnetwork_mode = "no-network"\n')
@@ -103,15 +126,19 @@ def normalize_package(upstream, source, upstream_name, content_hash, recipe):
     config = re.sub(r'(\[verifier\][\s\S]*?timeout_sec\s*=\s*)[\d.]+', r'\g<1>60.0', config, count=1)
     config = re.sub(r'allow_internet\s*=\s*true', 'allow_internet = false', config)
     (target / "task.toml").write_text(config, encoding="utf-8", newline="\n")
-    # The optional runtime/bootstrap edits never alter any assertion/helper or reference source.
+    # Only the approved baseline-path assignment changes; assertions/helpers and reference fixes stay intact.
     assertions = {p.relative_to(upstream).as_posix(): sha256(p) for folder in ("tests", "solution")
                   for p in (upstream / folder).rglob("*") if p.is_file() and p.name != "test.sh"}
     for relative, expected in assertions.items():
+        if source == "quixbugs" and relative == "tests/test_outputs.py":
+            continue
         if sha256(target / relative) != expected:
             raise ValueError(f"Changed benchmark assertion/reference: {relative}")
     provenance = {"source": source, "upstream_name": upstream_name, "upstream_content_hash": content_hash,
         "dataset": SOURCES[source]["dataset"], "dataset_ref": SOURCES[source]["ref"],
         "upstream_digest": digest_tree(upstream), "assertion_and_reference_hashes": assertions, "recipe": recipe}
+    if grader_changes:
+        provenance["grader_changes"] = grader_changes
     write_json(marker, provenance)
     return target
 
@@ -129,6 +156,8 @@ async def fetch_tasks(source, names):
 
 async def prepare_curated(source, smoke=False, limit=None):
     catalog = load_catalog()
+    if source == "quixbugs" and catalog.get("grader_versions", {}).get(source) != QUIXBUGS_GRADER_VERSION:
+        raise ValueError("QuixBugs grading changed. Run npm run eval -- validate-curated before starting a new evaluation.")
     rows = [r for r in catalog["tasks"] if r["source"] == source and (not smoke or r["split"] == "development")]
     if smoke:
         rows = rows[:3]
@@ -193,8 +222,9 @@ async def validate_curated():
     """Build a frozen 60-task set using deterministic candidate order and executable controls."""
     WORK.mkdir(parents=True, exist_ok=True)
     recipe_file = WORK / "recipe.json"
-    if CATALOG.exists():
-        recipe = load_catalog()["recipe"]
+    locked_catalog = load_catalog() if CATALOG.exists() else None
+    if locked_catalog:
+        recipe = locked_catalog["recipe"]
     elif recipe_file.exists():
         recipe = json.loads(recipe_file.read_text(encoding="utf-8"))
     else:
@@ -212,7 +242,8 @@ async def validate_curated():
         raise ValueError("Cached preparation recipe differs from this harness; use a new versioned collection.")
     accepted, excluded = [], []
     for source in SOURCES:
-        configs = await fetch_tasks(source, None)
+        names = [row["upstream_name"] for row in locked_catalog["tasks"] if row["source"] == source] if locked_catalog else None
+        configs = await fetch_tasks(source, names)
         configs = [c for c in configs if source != "quixbugs" or "/python-" in c[0]]
         configs.sort(key=lambda c: hashlib.sha256((SEED + c[0]).encode()).hexdigest())
         count = 0
@@ -234,11 +265,14 @@ async def validate_curated():
                 excluded.append(row)
                 print(f"Excluded {row['id']}: {outcomes}", flush=True)
             write_json(WORK / "progress.json", {"accepted": accepted, "excluded": excluded, "recipe": recipe})
+            if not valid and locked_catalog:
+                raise ValueError(f"Frozen task failed qualification: {row['id']}. Catalog unchanged; inspect the control results.")
             if count == 30:
                 break
         if count < 30:
             raise ValueError(f"Only {count} validated tasks available from {source}; collection is incomplete.")
     catalog = {"schema_version": 1, "name": "Zuse Eval v1", "validated_at": datetime.now(timezone.utc).isoformat(),
+        "grader_versions": {"quixbugs": QUIXBUGS_GRADER_VERSION},
         "seed": SEED, "selection": "First 30 qualifying tasks per source in SHA-256(seed + upstream task ID) order; no model outcomes used.",
         "task_count": len(accepted), "development_tasks": 50, "held_out_tasks": 10,
         "scope": "Python function repair, not a full repository engineering benchmark", "sources": SOURCES,

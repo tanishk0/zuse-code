@@ -1,12 +1,12 @@
 # Zuse Eval v1: validated tasks
 
-Validated (UTC): 2026-12-10T18:08:06.233741+00:00. **60 tasks**; reference fixes pass and untouched code fails.
+Validated (UTC): 2026-12-11T06:23:02.913449+00:00. **60 tasks**; reference fixes pass and untouched code fails.
 
 Each accepted task has two real Harbor/Docker control trials: reference reward 1 and no-op reward 0, both valid and without trial errors.
 These controls validate the tasks and grader setup. They do not measure Zuse/model performance or prove repeated-run stability.
 
 The default smoke run uses the first three development tasks from each source. Full runs use every row below.
-Only setup/bootstrap changes were made; upstream buggy code, reference fixes and Python assertions/helpers are unchanged.
+Setup/bootstrap is normalized. QuixBugs' one-line check uses a controller-held original; buggy code, reference fixes, assertions and diff helpers are unchanged.
 
 [Machine-readable catalog and control result paths](zuse-v1.json) · [Selection and preparation rules](README.md)
 
