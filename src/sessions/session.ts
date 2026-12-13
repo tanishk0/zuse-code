@@ -28,7 +28,15 @@ export class SavedSession {
   get containerName() { return this.sandbox?.name; }
   private serialize() {
     if (!this.manager) throw new Error("Pi session is not loaded.");
-    return redact([this.manager.getHeader(), ...this.manager.getEntries()].map((entry) => JSON.stringify(entry)).join("\n") + "\n", this.config.apiKey);
+    const lines = [this.manager.getHeader(), ...this.manager.getEntries()].map(entry => {
+      // The live model sees the viewport. Checkpoints only need the tool's text.
+      if (entry?.type === "message" && entry.message.role === "toolResult" && entry.message.toolName === "browser_screenshot") {
+        const message = entry.message;
+        return JSON.stringify({ ...entry, message: { ...message, content: message.content.filter(part => part.type === "text") } });
+      }
+      return JSON.stringify(entry);
+    });
+    return redact(lines.join("\n") + "\n", this.config.apiKey);
   }
   private exclusive<T>(action: () => Promise<T>): Promise<T> {
     const pending = this.lane.then(action);

@@ -11,8 +11,9 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { dockerCommand } from "./process.js";
 import { transferArchive } from "./archive.js";
+import { browserTools, startBrowser } from "./browser.js";
 
-export const SANDBOX_IMAGE = "zuse-tools:pi-1.8.0-deps1";
+export const SANDBOX_IMAGE = "zuse-tools:pi-1.8.0-browser1";
 const tools = [createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition,
   createBashToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition];
 type ToolResult = Awaited<ReturnType<ToolDefinition["execute"]>>;
@@ -50,7 +51,8 @@ export class DockerSandbox {
   private closed = false;
   private poisoned = false;
   private active = false;
-  private constructor(readonly toolTimeoutMs: number, sessionId?: string, executionToken?: string) {
+  private browser?: ReturnType<typeof startBrowser>;
+  private constructor(readonly toolTimeoutMs: number, private readonly coding: boolean, sessionId?: string, executionToken?: string) {
     if (sessionId && !/^[0-9a-f-]{36}$/.test(sessionId)) throw new Error("Invalid sandbox session ID.");
     if (executionToken && !/^[0-9a-f-]{36}$/.test(executionToken)) throw new Error("Invalid execution token.");
     this.name = sessionId ? `zuse-session-${sessionId}${executionToken ? `-${executionToken}` : ""}` : `zuse-${randomUUID()}`;
@@ -65,7 +67,7 @@ export class DockerSandbox {
     const files = workspace ? await importFiles(workspace) : [];
     const timeout = options.toolTimeoutMs ?? 0;
     if (!Number.isSafeInteger(timeout) || timeout < 0 || timeout > 120000) throw new Error("Tool timeout must be 0–120000 ms (zero disables it).");
-    const sandbox = new DockerSandbox(timeout, options.sessionId, options.executionToken);
+    const sandbox = new DockerSandbox(timeout, coding, options.sessionId, options.executionToken);
     try {
       await dockerCommand(["run", "-d", "--name", sandbox.name, "--label", "zuse.managed=phase2",
         ...(provisioning || options.ephemeral ? ["--rm", "--label", `zuse.role=${options.dependencyInstaller ? "dependencies" : options.githubImporter ? "github-import" : "review"}`] : []),
@@ -115,10 +117,11 @@ export class DockerSandbox {
     if (this.closed || this.poisoned || this.active) throw new Error("Sandbox must be healthy and idle before checkpointing.");
     this.active = true;
     try {
-      await this.killTools();
+      // Freeze the preview while archiving so browser state survives agent turns.
+      await this.controlTools(this.browser ? "pause" : "kill");
       await transferArchive(this.name, file, "save");
     } finally {
-      try { await this.killTools(); }
+      try { await this.controlTools(this.browser ? "resume" : "kill"); }
       catch (error) { this.poisoned = true; throw error; }
       finally { this.active = false; }
     }
@@ -133,8 +136,9 @@ export class DockerSandbox {
     }
   }
 
-  private killTools() {
-    return dockerCommand(["exec", "--user", "1000:1000", this.name, "node", "/opt/zuse-tools/cleanup.ts"], { timeoutMs: 10000 });
+  private controlTools(action: "kill" | "pause" | "resume" = "kill") {
+    if (action === "kill") { this.browser?.close(); this.browser = undefined; }
+    return dockerCommand(["exec", "--user", "1000:1000", this.name, "node", "/opt/zuse-tools/cleanup.ts", action], { timeoutMs: 10000 });
   }
 
   private async request(payload: object, signal?: AbortSignal, onUpdate?: ToolUpdate): Promise<ToolResult> {
@@ -147,7 +151,7 @@ export class DockerSandbox {
     let cleanup: Promise<unknown> | undefined;
     const stop = (reason: string) => {
       stopReason ??= reason;
-      cleanup ??= this.killTools().catch(async (error) => {
+      cleanup ??= this.controlTools().catch(async (error) => {
         this.poisoned = true;
         await dockerCommand(["kill", this.name]);
         throw error;
@@ -157,11 +161,26 @@ export class DockerSandbox {
     };
     const abort = () => stop("Sandbox tool cancelled.");
     signal?.addEventListener("abort", abort, { once: true });
-    const timer = this.toolTimeoutMs > 0 ? setTimeout(() => stop("Sandbox tool timed out."), this.toolTimeoutMs) : undefined;
+    const name = "name" in payload ? payload.name : undefined;
+    const browsing = browserTools.some(tool => tool.name === name);
+    const timeout = this.toolTimeoutMs || (browsing ? 35000 : 0);
+    const timer = timeout ? setTimeout(() => stop("Sandbox tool timed out."), timeout) : undefined;
+    let keepPreview = false;
     let pending = "";
     let result: ToolResult | undefined;
     let remoteError: string | undefined;
     try {
+      if (this.browser && (!browsing || name === "browser_open")) await this.controlTools();
+      if (stopReason) throw new Error(stopReason);
+      if (browsing) {
+        if (name === "browser_open") this.browser = startBrowser(this.name);
+        if (!this.browser) throw new Error("Start the preview with browser_open first.");
+        const response = await this.browser.request(payload);
+        if (stopReason) throw new Error(stopReason);
+        keepPreview = !response.error || name !== "browser_open";
+        if (response.error) throw new Error(response.error);
+        return response;
+      }
       await dockerCommand(["exec", "-i", "--user", "1000:1000", "--workdir", "/workspace",
         this.name, "node", "/opt/zuse-tools/executor.ts"], {
         input: JSON.stringify(payload), signal: transport.signal, timeoutMs: this.toolTimeoutMs > 0 ? this.toolTimeoutMs + 15000 : 0,
@@ -192,8 +211,7 @@ export class DockerSandbox {
       clearTimeout(timer);
       signal?.removeEventListener("abort", abort);
       try {
-        // No background commands survive a tool boundary, including detached children.
-        await (cleanup ?? this.killTools());
+        if (!keepPreview) await (cleanup ?? this.controlTools());
       } catch (error) {
         this.poisoned = true;
         // Fail closed: never allow a new command after unconfirmed cleanup.
@@ -210,6 +228,7 @@ export class DockerSandbox {
   }
 
   toolDefinitions(): ToolDefinition[] {
+    const previews = this.coding ? browserTools : [];
     return [...tools.map((factory): ToolDefinition => {
       const definition = factory("/workspace");
       return { name: definition.name, label: definition.label, description: definition.description,
@@ -222,7 +241,8 @@ export class DockerSandbox {
       parameters: Type.Object({ updateLockfile: Type.Optional(Type.Boolean({ description: "Use npm install to create/update the lockfile after editing package.json; otherwise npm ci uses the existing lockfile." })),
         legacyPeerDeps: Type.Optional(Type.Boolean({ description: "Use only if this project requires npm's legacy peer dependency resolution." })) }, { additionalProperties: false }),
       execute: (_id: string, args: unknown, signal?: AbortSignal, onUpdate?: ToolUpdate) => this.installDependencies(args, signal, onUpdate),
-    }];
+    }, ...previews.map((tool): ToolDefinition => ({ ...tool, executionMode: "sequential",
+      execute: (id, args, signal) => this.request({ id, name: tool.name, args }, signal) }))];
   }
 
   private async installDependencies(args: unknown, signal?: AbortSignal, onUpdate?: ToolUpdate): Promise<ToolResult> {
@@ -233,13 +253,14 @@ export class DockerSandbox {
     let log = "";
     const progress = (text: string) => { log = (log + text + "\n").slice(-12000); onUpdate?.({ content: [{ type: "text", text: log }], details: {} }); };
     try {
+      if (this.browser) await this.controlTools();
       const { provisionNpm } = await import("./dependencies.js");
       await provisionNpm(this.name, args as DependencyOptions, signal, progress);
     } catch (error) {
       return { content: [{ type: "text", text: `Dependency installation failed. Source files and existing lockfile are preserved unless handoff completed. ${error instanceof Error ? error.message : "Provisioning unavailable."}` }], details: {}, isError: true };
     } finally {
       // A cancelled transfer must not leave an untracked tar/exec process in the target.
-      try { await this.killTools(); }
+      try { await this.controlTools(); }
       catch (error) { this.poisoned = true; throw error; }
       finally { this.active = false; }
     }

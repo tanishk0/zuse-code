@@ -17,6 +17,11 @@ function retryDelay(attempt: number, header: string | null) {
 
 export function modelGateway(budgets: Budgets, config: AgentConfig, run: string, fence: string, notice?: (text: string) => void): StreamFunction {
   return (requested, context, options) => lazyStream(requested, async () => {
+    // Send screenshots only on the turn that consumes them, including retries.
+    const lastAssistant = context.messages.findLastIndex(message => message.role === "assistant");
+    context = { ...context, messages: context.messages.map((message, index) =>
+      index < lastAssistant && message.role === "toolResult" && message.toolName === "browser_screenshot"
+        ? { ...message, content: message.content.filter(part => part.type === "text") } : message) };
     let started = false;
     async function* attempt(index: number): AsyncGenerator<AssistantMessageEvent, number | undefined> {
       let reservation: string | undefined;
@@ -42,7 +47,14 @@ export function modelGateway(budgets: Budgets, config: AgentConfig, run: string,
           onPayload: (payload) => {
             const body = payload as { messages: unknown[]; tools?: unknown[] };
             // UTF-8 bytes overestimate text tokens; add explicit headroom for chat/template framing.
-            const bound = Buffer.byteLength(JSON.stringify(payload)) + 4096 + 32 * (body.messages.length + (body.tools?.length ?? 0));
+            // JPEG base64 is transport data. Allow 4096 tokens per viewport instead.
+            let images = 0;
+            const text = JSON.stringify(payload, (key, value) => {
+              if (key !== "image_url" || !value?.url?.startsWith?.("data:image/jpeg;base64,")) return value;
+              images++;
+              return "";
+            });
+            const bound = Buffer.byteLength(text) + 4096 * (1 + images) + 32 * (body.messages.length + (body.tools?.length ?? 0));
             if (bound + config.maxTokens > config.contextWindow) {
               setupError = "The saved conversation or instruction exceeds this model's input budget. Files and history are preserved; choose a model with a larger context window or shorten the instruction and continue in the same session.";
               throw new Error(setupError);

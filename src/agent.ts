@@ -9,6 +9,7 @@ import {
 import type { AgentConfig } from "./config.js";
 import { mapPiEvent, redact, type AgentEvent, type RunStatus } from "./events.js";
 import { RepeatedToolGuard } from "./tools/repetition.js";
+import { browserTools } from "./sandbox/browser.js";
 
 // Explicit loader avoids discovering global/project extensions, packages and commands.
 export const AGENT_PROMPT_VERSION = "zuse-core-v4";
@@ -41,6 +42,7 @@ export async function createMinimalAgent(config: AgentConfig, workspace: string,
   persistence?: { manager: SessionManager; onHistory: () => Promise<void>; onTurnEnd: () => Promise<void> },
   stream?: StreamFunction, extras: { tools?: ToolDefinition[]; shouldPause?: () => boolean } = {}) {
   const cwd = resolve(workspace);
+  const hasBrowser = remote.tools.some(tool => tool.name === "browser_open");
   if (!(await stat(cwd)).isDirectory()) throw new Error("Workspace must be an existing directory.");
   const modelRuntime = await ModelRuntime.create({
     // No user's global Pi model/auth configuration is loaded.
@@ -53,7 +55,7 @@ export async function createMinimalAgent(config: AgentConfig, workspace: string,
     api: "openai-completions",
     ...(stream ? { streamSimple: stream } : {}),
     models: [{
-      id: config.model, name: config.model, reasoning: false, input: ["text"],
+      id: config.model, name: config.model, reasoning: false, input: hasBrowser ? ["text", "image"] : ["text"],
       contextWindow: config.contextWindow, maxTokens: config.maxTokens,
       // Prices are not configured in this prototype; do not report these as billed costs.
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -63,6 +65,7 @@ export async function createMinimalAgent(config: AgentConfig, workspace: string,
   const model = modelRuntime.getModel("zuse", config.model);
   if (!model) throw new Error("Could not configure the selected model.");
   const toolNames = ["read", "write", "edit", "bash", "grep", "find", "ls"];
+  if (hasBrowser) toolNames.push(...browserTools.map(tool => tool.name));
   if (remote.tools.some((tool) => tool.name === "installDependencies")) toolNames.push("installDependencies");
   const extraTools = extras.tools ?? [];
   if (extraTools.some((tool) => !["webSearch", "webFetch", "askUser"].includes(tool.name)) || new Set(extraTools.map((tool) => tool.name)).size !== extraTools.length)
