@@ -6,7 +6,7 @@ import { createMinimalAgent } from "../agent.js";
 import type { AgentConfig } from "../config.js";
 import { redact, type AgentEvent, type RunStatus } from "../events.js";
 import { DockerSandbox } from "../sandbox/docker.js";
-import type { SessionPersistence } from "./store.js";
+import type { HistoryEntry, SessionPersistence } from "./store.js";
 
 export interface SessionOptions {
   store: SessionPersistence;
@@ -18,25 +18,41 @@ export class SavedSession {
   private sandbox?: DockerSandbox;
   private agent?: Awaited<ReturnType<typeof createMinimalAgent>>;
   private manager?: SessionManager;
+  private initial?: Awaited<ReturnType<SessionPersistence["committed"]>>;
   private active = false;
   private closed = false;
   private closing = false;
   private checkpointFailed = false;
+  private workspaceDirty = false;
+  private savedLeaf: string | null = null;
+  private checkpointLeaf: string | null = null;
   private lane: Promise<unknown> = Promise.resolve();
   private constructor(readonly store: SessionPersistence, private readonly config: AgentConfig, private options: SessionOptions) {}
   get id() { return this.store.state.id; }
   get containerName() { return this.sandbox?.name; }
-  private serialize() {
-    if (!this.manager) throw new Error("Pi session is not loaded.");
-    const lines = [this.manager.getHeader(), ...this.manager.getEntries()].map(entry => {
+  private pendingEntries() {
+    const manager = this.manager!;
+    const entries: HistoryEntry[] = [];
+    // Follow Pi's active branch only as far as the last successful write.
+    let id = manager.getLeafId();
+    while (id !== this.savedLeaf) {
+      const entry = id && manager.getEntry(id);
+      if (!entry) throw new Error("Missing Pi history ancestor.");
+      let saved = entry;
       // The live model sees the viewport. Checkpoints only need the tool's text.
       if (entry?.type === "message" && entry.message.role === "toolResult" && entry.message.toolName === "browser_screenshot") {
         const message = entry.message;
-        return JSON.stringify({ ...entry, message: { ...message, content: message.content.filter(part => part.type === "text") } });
+        saved = { ...entry, message: { ...message, content: message.content.filter(part => part.type === "text") } };
       }
-      return JSON.stringify(entry);
-    });
-    return redact(lines.join("\n") + "\n", this.config.apiKey);
+      entries.push({ head: entry.id, entry: redact(JSON.stringify(saved), this.config.apiKey) + "\n" });
+      id = entry.parentId;
+    }
+    return entries.reverse();
+  }
+  private async saveRunHistory() {
+    const entries = this.pendingEntries();
+    await this.store.writeRunHistory(entries);
+    this.savedLeaf = entries.at(-1)?.head ?? this.savedLeaf;
   }
   private exclusive<T>(action: () => Promise<T>): Promise<T> {
     const pending = this.lane.then(action);
@@ -49,7 +65,7 @@ export class SavedSession {
     // Files/history belong to the session; endpoint, model and credentials belong to this run.
     const session = new SavedSession(store, { ...config }, options);
     try {
-      await store.committed();
+      session.initial = await store.committed();
       await DockerSandbox.removeSessionContainer(id, options.executionToken);
       if (store.state.lastRun?.status === "running") {
         store.state.lastRun.status = "failed";
@@ -69,31 +85,40 @@ export class SavedSession {
       await this.sandbox!.dispose(); this.sandbox = undefined;
     }
     this.store.assertOwned();
-    const saved = await this.store.committed();
+    const saved = this.initial ?? await this.store.committed();
+    this.initial = undefined;
+    this.workspaceDirty = false;
     this.sandbox = await DockerSandbox.create(undefined, { sessionId: this.id, archive: saved.archive, executionToken: this.options.executionToken });
     try {
       this.manager = SessionManager.inMemory(this.store.directory, undefined,
         parseSessionEntries(saved.history));
+      this.savedLeaf = this.checkpointLeaf = this.manager.getLeafId();
       if (this.store.state.recovery) {
         this.manager.appendCustomMessageEntry("recovery", this.store.state.recovery, true);
       }
       this.manager.appendCustomMessageEntry("resume", `Workspace and conversation restored together from checkpoint ${saved.checkpoint.createdAt}. Completed actions in this history are already reflected in these files. Follow the user's current instruction and continue unfinished work; inspect current state before retrying an interrupted action. Do not restart the original task or repeat successful edits. An interrupted transcript may contain actions after this checkpoint that were not committed. The installDependencies tool is now available for public npm packages even if older turns reported installation blocked. Dependencies and .next build caches are not restored; provision dependencies from the lockfile before running builds/tests.`, false);
       const tools = this.sandbox.toolDefinitions().map((tool) => ({ ...tool, execute: async (...args: Parameters<typeof tool.execute>) => {
         await this.options.beforeTool?.();
+        // Even a failed command may leave partial edits. A live preview can write too.
+        if (!["read", "ls", "find", "grep"].includes(tool.name)) this.workspaceDirty = true;
         return tool.execute(...args);
       } }));
       this.agent = await createMinimalAgent(this.config, this.store.directory,
         { tools, toolWorkspace: "/workspace" }, {
           manager: this.manager,
-          onHistory: () => this.store.writeRunHistory(this.serialize()),
-          onTurnEnd: () => this.checkpoint("completed agent turn"),
+          onHistory: () => this.saveRunHistory(),
+          onTurnEnd: async () => { if (this.workspaceDirty) await this.checkpoint("completed agent turn"); },
         }, this.options.modelStream, { tools: this.options.trustedTools, shouldPause: this.options.shouldPause });
     } catch (error) { await this.sandbox.dispose(); this.sandbox = undefined; throw error; }
   }
   private async checkpoint(reason: string) {
     if (!this.sandbox) throw new Error("Cannot checkpoint without a sandbox.");
     try {
-      await this.store.commit(this.serialize(), reason, (path) => this.sandbox!.checkpoint(path));
+      const leaf = this.manager!.getLeafId();
+      if (!this.workspaceDirty && leaf === this.checkpointLeaf) return;
+      await this.store.commit(this.pendingEntries(), reason, path => this.sandbox!.checkpoint(path), this.workspaceDirty);
+      this.workspaceDirty = false;
+      this.savedLeaf = this.checkpointLeaf = leaf;
       this.checkpointFailed = false;
     } catch (error) { this.checkpointFailed = true; throw error; }
   }
@@ -109,7 +134,7 @@ export class SavedSession {
         this.store.state.model = model;
         this.store.state.lastRun = { id: runId ?? randomUUID(), instruction, status: "running", startedAt: new Date().toISOString() };
         await this.store.save();
-        await this.store.writeRunHistory(this.serialize());
+        await this.saveRunHistory();
         let runError: string | undefined;
         let status = await this.agent!.prompt(instruction, (event) => {
           // Announce completion only after durable workspace/history commit succeeds.
@@ -147,7 +172,7 @@ export class SavedSession {
     return this.exclusive(async () => {
       if (this.closed) return;
       let saveError: unknown;
-      try { if (this.sandbox) await this.checkpoint("app shutdown"); }
+      try { if (this.sandbox && (this.workspaceDirty || this.checkpointFailed)) await this.checkpoint("app shutdown"); }
       catch (error) { saveError = error; }
       this.closed = true;
       this.agent?.dispose(); this.agent = undefined;

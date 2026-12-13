@@ -1,5 +1,5 @@
 // Implements session persistence with PostgreSQL metadata and immutable S3 objects, using only disposable local archive caches.
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -7,8 +7,9 @@ import type { PoolClient } from "pg";
 import { transaction } from "../db/database.js";
 import { HttpError, Repository } from "../db/repository.js";
 import { ObjectStorage } from "../storage/s3.js";
-import { fileHash, type Checkpoint, type SavedState, type SessionPersistence } from "./store.js";
-import { Budgets } from "../quotas/budgets.js";
+import { fileHash, type Checkpoint, type HistoryEntry, type SavedState, type SessionPersistence } from "./store.js";
+import { appendHistory, extendHistory, readHistory, type HistoryCursor } from "./history.js";
+import { Budgets, lockQuota } from "../quotas/budgets.js";
 import { WorkspaceBundles } from "./bundles.js";
 
 export class PostgresSessionStore implements SessionPersistence {
@@ -87,50 +88,63 @@ export class PostgresSessionStore implements SessionPersistence {
     });
     this.state.updatedAt = new Date().toISOString();
   }
-  private prefix() { return `sessions/${this.state.id}/`; }
-  async commit(history: string, reason: string, saveWorkspace: (path: string) => Promise<void>): Promise<Checkpoint> {
-    this.assertOwned();
+  private history?: HistoryCursor;
+  async commit(entries: HistoryEntry[], reason: string, saveWorkspace: (path: string) => Promise<void>, dirty = true): Promise<Checkpoint> {
     await this.verifyFence();
+    const previous = this.state.checkpoint;
     const id = randomUUID();
-    const file = join(this.directory, `${id}.tar`);
-    const workspaceKey = `${this.prefix()}checkpoints/${id}/workspace.bundle`;
-    const historyKey = `${this.prefix()}checkpoints/${id}/history.jsonl`;
-    const uploaded: string[] = [];
-    let published = false;
+    const file = join(this.directory, id + ".tar");
+    const { next, digest, rows } = extendHistory(this.history, entries);
+    let workspaceKey: string | undefined, bundleHash: string | undefined, gitCommit: string | undefined;
     let publicationAttempted = false;
     try {
-      await saveWorkspace(file);
-      const previous = this.state.checkpoint?.id;
-      // Periodically delta against the root so old intermediate bundles can be retired.
-      const chain = previous ? await this.bundleChain(previous) : [];
-      if (previous && !this.bundles.has(previous) && chain.length)
-        await this.bundles.load(chain, (key, file) => this.objects.download(key, file));
-      const parent = (chain.length >= 10 ? chain[0] : chain.at(-1))?.id;
-      const bundle = await this.bundles.save(id, file, parent);
-      const bundleHash = await fileHash(bundle);
-      const budgets = new Budgets(this.repository.pool);
-      await budgets.storage(this.client, this.state.id, workspaceKey, (await stat(bundle)).size);
-      await budgets.storage(this.client, this.state.id, historyKey, Buffer.byteLength(history));
-      const checkpoint: Checkpoint = { id, reason, createdAt: new Date().toISOString(), workspaceHash: await fileHash(file),
-        historyHash: createHash("sha256").update(history).digest("hex") };
-      await this.objects.putFile(workspaceKey, bundle); uploaded.push(workspaceKey);
-      await this.objects.putText(historyKey, history); uploaded.push(historyKey);
-      this.assertOwned();
+      if (dirty || !previous) await saveWorkspace(file);
+      const workspaceHash = dirty || !previous ? await fileHash(file) : previous.workspaceHash;
+      const reuse = previous && previous.workspaceHash === workspaceHash;
+      if (reuse && previous.historyHash === digest) return previous;
+      const base = previous && await this.workspace(previous.id);
+      let parent = base?.id;
+      if (!reuse) {
+        const chain = base?.bundle_hash ? await this.bundleChain(base.id) : [];
+        if (chain.length && !this.bundles.has(base.id))
+          await this.bundles.load(chain, (key, path) => this.objects.download(key, path));
+        // Bound restore depth without retaining every intermediate bundle.
+        parent = (chain.length >= 10 ? chain[0] : chain.at(-1))?.id;
+        const bundle = await this.bundles.save(id, file, parent);
+        gitCommit = this.bundles.commitId(id);
+        bundleHash = await fileHash(bundle);
+        workspaceKey = `sessions/${this.state.id}/checkpoints/${id}/workspace.bundle`;
+        await new Budgets(this.repository.pool).storage(this.client, this.state.id, workspaceKey, (await stat(bundle)).size);
+        await this.objects.putFile(workspaceKey, bundle);
+      }
+      const checkpoint = { id, reason, createdAt: new Date().toISOString(), workspaceHash, historyHash: digest };
       publicationAttempted = true;
       await transaction(this.client, async () => {
+        await lockQuota(this.client);
         await this.verifyFence();
-        await this.client.query("INSERT INTO checkpoints(id,session_id,reason,workspace_key,history_key,workspace_hash,history_hash,created_at,parent_id,bundle_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
-          [id, this.state.id, reason, workspaceKey, historyKey, checkpoint.workspaceHash, checkpoint.historyHash, checkpoint.createdAt, parent, bundleHash]);
+        await appendHistory(this.client, this.state.id, rows);
+        await this.client.query(`INSERT INTO checkpoints(id,session_id,reason,workspace_key,workspace_hash,history_hash,created_at,parent_id,bundle_hash,git_commit,history_head)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+          [id, this.state.id, reason, workspaceKey, workspaceHash, digest, checkpoint.createdAt, parent, bundleHash, gitCommit ?? base?.git_commit, next.head]);
         const changed = await this.client.query("UPDATE sessions SET checkpoint_id=$2,status='ready',updated_at=now() WHERE id=$1 AND status!='deleted' RETURNING id", [this.state.id, id]);
         if (!changed.rowCount) throw new Error("Session was deleted before checkpoint publication.");
       });
-      published = true; this.state.checkpoint = checkpoint; return checkpoint;
+      this.history = next;
+      this.state.checkpoint = checkpoint;
+      return checkpoint;
     } finally {
       await rm(file, { force: true });
       await rm(join(this.directory, id + ".bundle"), { force: true });
-      // A lost COMMIT response is ambiguous: retain the objects rather than risk deleting a published checkpoint.
-      if (!published && !publicationAttempted) await this.objects.remove(uploaded).catch(() => {});
+      // An ambiguous COMMIT must never delete a possibly published object.
+      if (workspaceKey && !publicationAttempted) await this.objects.remove([workspaceKey]).catch(() => {});
     }
+  }
+  private async workspace(id: string) {
+    const result = await this.client.query(`SELECT w.* FROM checkpoints c JOIN checkpoints w
+      ON w.session_id=c.session_id AND w.id=CASE WHEN c.workspace_key IS NULL THEN c.parent_id ELSE c.id END
+      WHERE c.session_id=$1 AND c.id=$2`, [this.state.id, id]);
+    if (!result.rowCount) throw new Error("Checkpoint workspace is missing.");
+    return result.rows[0];
   }
   private async bundleChain(id: string) {
     const chain = await this.client.query(`WITH RECURSIVE chain AS (
@@ -147,32 +161,35 @@ export class PostgresSessionStore implements SessionPersistence {
     if (!row) throw new Error("Checkpoint record is missing.");
     const archive = join(this.directory, `${id}-${randomUUID()}.tar`);
     try {
-      if (row.bundle_hash) {
-        if (!this.bundles.has(id)) await this.bundles.load(await this.bundleChain(id), (key, file) => this.objects.download(key, file));
-        await this.bundles.extract(id, archive);
-      } else await this.objects.download(row.workspace_key, archive);
-      const history = await this.objects.text(row.history_key);
-      if (await fileHash(archive) !== row.workspace_hash || createHash("sha256").update(history).digest("hex") !== row.history_hash) {
+      const workspace = row.workspace_key ? row : await this.workspace(id);
+      if (workspace.bundle_hash) {
+        if (!this.bundles.has(workspace.id)) await this.bundles.load(await this.bundleChain(workspace.id), (key, file) => this.objects.download(key, file));
+        if (workspace.git_commit && this.bundles.commitId(workspace.id) !== workspace.git_commit) throw new Error("Git checkpoint mismatch.");
+        await this.bundles.extract(workspace.id, archive);
+      } else await this.objects.download(workspace.workspace_key, archive);
+      const { text: history, cursor } = await readHistory(this.client, this.objects, this.state.id, row);
+      if (await fileHash(archive) !== row.workspace_hash) {
         throw new Error("Checkpoint integrity check failed; no files or commands were restored.");
       }
+      if (id === this.state.checkpoint?.id) this.history = cursor;
       return { archive, history, checkpoint: { id: row.id, createdAt: row.created_at.toISOString(), reason: row.reason,
         workspaceHash: row.workspace_hash, historyHash: row.history_hash } };
     } catch (error) { await rm(archive, { force: true }); throw error; }
   }
-  async writeRunHistory(history: string) {
+  async writeRunHistory(entries: HistoryEntry[]) {
     this.assertOwned();
-    await this.verifyFence();
     const run = this.state.lastRun;
     if (!run) return;
-    const key = `${this.prefix()}runs/${run.id}/${randomUUID()}.jsonl`;
-    await new Budgets(this.repository.pool).storage(this.client, this.state.id, key, Buffer.byteLength(history));
-    await this.objects.putText(key, history);
-    const result = await transaction(this.client, async () => {
+    if (this.fence && this.fence.runId !== run.id) throw new Error("Execution cannot write another run.");
+    const { next, digest, rows } = extendHistory(this.history, entries);
+    await transaction(this.client, async () => {
+      await lockQuota(this.client);
       await this.verifyFence();
-      return this.client.query("UPDATE runs SET history_key=$3,history_hash=$4 WHERE id=$1 AND session_id=$2 RETURNING id", [run.id, this.state.id, key, createHash("sha256").update(history).digest("hex")]);
+      await appendHistory(this.client, this.state.id, rows);
+      const result = await this.client.query("UPDATE runs SET history_key=NULL,history_hash=$3,history_head=$4 WHERE id=$1 AND session_id=$2", [run.id, this.state.id, digest, next.head]);
+      if (!result.rowCount) throw new Error("Run disappeared before its history was saved.");
     });
-    // Retain uploaded objects on ambiguous database failure; object GC is a later concern.
-    if (!result.rowCount) throw new Error("Run disappeared before its history was saved.");
+    this.history = next;
   }
   async close() {
     if (this.closed) return;

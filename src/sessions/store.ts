@@ -14,13 +14,15 @@ export interface SavedState {
   recovery?: string;
 }
 
+export type HistoryEntry = { head: string; entry: string };
+
 export interface SessionPersistence {
   readonly directory: string; state: SavedState;
   assertOwned(): void;
   save(): Promise<void>;
   committed(): Promise<{ archive: string; history: string; checkpoint: Checkpoint }>;
-  commit(history: string, reason: string, saveWorkspace: (path: string) => Promise<void>): Promise<Checkpoint>;
-  writeRunHistory(history: string): Promise<void>;
+  commit(entries: HistoryEntry[], reason: string, saveWorkspace: (path: string) => Promise<void>, dirty?: boolean): Promise<Checkpoint>;
+  writeRunHistory(entries: HistoryEntry[]): Promise<void>;
   close(): Promise<void>;
 }
 

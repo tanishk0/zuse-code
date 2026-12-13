@@ -5,6 +5,7 @@ import { transaction } from "../db/database.js";
 import { HttpError, Repository } from "../db/repository.js";
 import { ObjectStorage } from "../storage/s3.js";
 import { finishDeletion } from "../storage/cleanup.js";
+import { readHistory } from "../sessions/history.js";
 import { PostgresSessionStore } from "../sessions/postgres-store.js";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { DockerSandbox } from "../sandbox/docker.js";
@@ -58,8 +59,8 @@ export class SessionService {
       await store.client.query("UPDATE sessions SET status='initializing',updated_at=now() WHERE id=$1", [id]);
       sandbox = await provision();
       const manager = SessionManager.inMemory(store.directory);
-      const history = [manager.getHeader(), ...manager.getEntries()].map((entry) => JSON.stringify(entry)).join("\n") + "\n";
-      await store.commit(history, "initial workspace import", (file) => sandbox!.checkpoint(file));
+      const header = manager.getHeader()!;
+      await store.commit([{ head: header.id, entry: JSON.stringify(header) + "\n" }], "initial workspace import", (file) => sandbox!.checkpoint(file));
       return await this.repository.session(id, owner);
     } catch (error) {
       if (store) await store.client.query("UPDATE sessions SET status='failed',updated_at=now() WHERE id=$1 AND checkpoint_id IS NULL", [id]).catch(() => {});
@@ -94,18 +95,12 @@ export class SessionService {
   async history(owner: string, id: string) {
     // Read-only history does not take the execution lock and can be inspected during a run.
     const row = await this.repository.session(id, owner);
-    const run = (await this.repository.pool.query(`SELECT history_key,history_hash FROM runs WHERE session_id=$1 AND history_key IS NOT NULL
+    const run = (await this.repository.pool.query(`SELECT history_key,history_hash,history_head FROM runs WHERE session_id=$1 AND history_hash IS NOT NULL
       AND ($2::timestamptz IS NULL OR created_at>$2) ORDER BY created_at DESC LIMIT 1`, [id, row.restored_at])).rows[0];
-    let key = run?.history_key;
-    let hash = run?.history_hash;
-    if (!key && row.checkpoint_id) {
-      const checkpoint = (await this.repository.pool.query("SELECT history_key,history_hash FROM checkpoints WHERE id=$1 AND session_id=$2", [row.checkpoint_id, id])).rows[0];
-      key = checkpoint?.history_key; hash = checkpoint?.history_hash;
-    }
-    if (!key) return [];
-    const text = await this.objects.text(key);
-    const { createHash } = await import("node:crypto");
-    if (createHash("sha256").update(text).digest("hex") !== hash) throw new Error("History integrity check failed.");
+    const source = run ?? (await this.repository.pool.query(
+      "SELECT history_key,history_hash,history_head FROM checkpoints WHERE id=$1 AND session_id=$2", [row.checkpoint_id, id])).rows[0];
+    if (!source) return [];
+    const { text } = await readHistory(this.repository.pool, this.objects, id, source);
     const { SessionManager, parseSessionEntries } = await import("@earendil-works/pi-coding-agent");
     return SessionManager.inMemory(process.cwd(), undefined, parseSessionEntries(text)).buildSessionContext().messages
       .filter((message) => "content" in message)

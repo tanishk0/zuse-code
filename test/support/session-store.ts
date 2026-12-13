@@ -4,7 +4,7 @@ import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { lock } from "proper-lockfile";
 import type { AgentConfig } from "../../src/config.js";
-import { fileHash, type Checkpoint, type SavedState } from "../../src/sessions/store.js";
+import { fileHash, type Checkpoint, type HistoryEntry, type SavedState } from "../../src/sessions/store.js";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export function sessionDirectory(root: string, id: string) {
@@ -88,12 +88,15 @@ export class SessionStore {
     if (await fileHash(archive) !== checkpoint.workspaceHash || await fileHash(history) !== checkpoint.historyHash) {
       throw new Error("Checkpoint integrity check failed; no files or commands were restored.");
     }
-    return { archive, history: await readFile(history, "utf8"), checkpoint };
+    this.history = await readFile(history, "utf8");
+    return { archive, history: this.history, checkpoint };
   }
-  async commit(history: string, reason: string, saveWorkspace: (path: string) => Promise<void>) {
+  private history = "";
+  async commit(entries: HistoryEntry[] | string, reason: string, saveWorkspace: (path: string) => Promise<void>) {
     this.assertOwned();
     const id = randomUUID();
     const archive = this.archivePath(id);
+    const history = typeof entries === "string" ? entries : this.history + entries.map(e => e.entry).join("");
     const historyPath = this.historyPath(id);
     let committed = false;
     try {
@@ -106,17 +109,19 @@ export class SessionStore {
       this.assertOwned();
       const previous = this.state.checkpoint;
       this.state.checkpoint = checkpoint;
-      try { await this.save(); committed = true; }
+      try { await this.save(); committed = true; this.history = history; }
       catch (error) { this.state.checkpoint = previous; throw error; }
       return checkpoint;
     } finally {
       if (!committed) await Promise.all([rm(archive, { force: true }), rm(historyPath, { force: true })]);
     }
   }
-  async writeRunHistory(history: string) {
+  async writeRunHistory(entries: HistoryEntry[]) {
     this.assertOwned();
     const run = this.state.lastRun;
+    const history = this.history + entries.map(e => e.entry).join("");
     if (run) await atomicWrite(join(this.directory, `run-${run.id}.jsonl`), history);
+    this.history = history;
   }
   async close() {
     if (this.closed) return;

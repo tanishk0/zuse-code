@@ -25,7 +25,7 @@ async function main() {
     }
   };
   try {
-    const migration = await pool.query("SELECT 1 FROM schema_migrations WHERE name='009_storage_cleanup.sql'");
+    const migration = await pool.query("SELECT 1 FROM schema_migrations WHERE name='011_pi_history_heads.sql'");
     if (!migration.rowCount) throw new Error("Apply migrations before starting the worker.");
     await objects.ready(); await worker.start(); await publisher.start();
     console.log(`Agent worker ${worker.id} and publishing queue ready; execution host ${worker.settings.executionHost}.`);
