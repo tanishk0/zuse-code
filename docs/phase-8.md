@@ -4,8 +4,7 @@
 API/worker agents now have three additional Pi tools: `webSearch`, `webFetch`
 and `askUser`. The seven existing file/shell tools remain remote Docker tools.
 The new tools run in trusted worker code; no network or provider credentials
-are added to coding sandboxes. The direct development CLI retains its original
-file/shell tool set.
+are added to coding sandboxes.
 
 ## Setup
 
@@ -19,24 +18,20 @@ npm run worker
 ```
 
 Setup applies migration 005. API and worker startup require that migration.
-To enable search, put your Brave Search API key in ignored `.env`:
+To enable search, get a [Tavily key](https://app.tavily.com/) and put it in the ignored `.env`:
 
 ```dotenv
-ZUSE_BRAVE_SEARCH_API_KEY=<your Brave Search API key>
+ZUSE_TAVILY_API_KEY=<your Tavily API key>
 ```
 
-Restart the worker after changing it. The key is used only for the fixed Brave
-endpoint and is not passed to Pi, API clients, Docker configuration or repository
-files. Search fails clearly when the key is missing; `webFetch` and `askUser`
-remain available. Provider errors are sanitized and unexpected echoed keys are
-redacted from results. Register/manage the key through the
-[Brave dashboard](https://api-dashboard.search.brave.com/documentation/guides/authentication).
-No provider subscription or pricing tier is configured by this implementation.
+Restart the worker after changing it. Tavily uses [basic search](https://docs.tavily.com/documentation/api-credits).
+Existing `ZUSE_BRAVE_SEARCH_API_KEY` configurations take precedence. Only the selected
+provider receives the search query and its key. Without either key, the worker
+omits search and keeps `webFetch` and `askUser` available.
 
 ## Web behavior and limits
 
 `webSearch({query})` returns up to five titles, public URLs and short snippets.
-It uses Brave's [web-search endpoint](https://api-dashboard.search.brave.com/api-reference/web/search/get).
 Queries are limited to 600 characters and 75 words. Search results are data;
 the agent must use `webFetch` to read a page rather than assuming a snippet is
 the full source. The adapter can be replaced without changing sandbox tools.
@@ -61,7 +56,7 @@ Calls reserve their request count before network access; failed calls count too.
 Admission requires the worker's current lease, an unexpired run deadline and no
 cancellation request. It uses the same short PostgreSQL admission lock across
 workers. `/usage` now includes the owner's `webRequests` count and limit. These
-request allowances are separate from model tokens. Confirm your Brave account's
+request allowances are separate from model tokens. Confirm your provider's
 actual limits and set deployment values accordingly.
 
 Fetch permits HTTP/HTTPS on standard ports, without URL credentials. It blocks
@@ -131,7 +126,7 @@ Run statuses describe execution state, not a hard end to a user's chat or task.
 ## Main files and checks
 
 - `src/web/http.ts`: address policy, DNS pinning, redirects and bounded transport.
-- `src/web/service.ts`, `config.ts`, `admission.ts`: extraction, Brave adapter, settings and request accounting.
+- `src/web/service.ts`, `config.ts`, `admission.ts` handle extraction, search, settings and request accounting.
 - `src/tools/trusted.ts`: explicit Pi tool schemas and worker adapters.
 - `src/interactions/questions.ts`: durable question preparation, owner reads and atomic answers.
 - `src/agent.ts`, `src/sessions/session.ts`: trusted tool registration and pause boundary.
@@ -144,7 +139,7 @@ npm run build
 npm test
 npm run test:api
 npm run test:docker
-# Optional: one live page fetch; also searches Brave when a key is configured.
+# Optional live page fetch and one search when a key is configured.
 npm run test:web:live
 ```
 
