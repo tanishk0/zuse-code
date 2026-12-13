@@ -61,9 +61,8 @@ See [sandbox recovery and token accounting](docs/sandbox-recovery.md).
 
 The worker runs file and shell tools in Docker under `/workspace`. Each instruction restores the saved files and conversation in a fresh sandbox. The worker removes the sandbox when the run ends.
 
-PostgreSQL stores users,
-sessions, runs, events and checkpoint references; S3 stores workspace archives and
-native Pi history. Local Compose runs PostgreSQL and RustFS with persistent Docker
+PostgreSQL stores users, sessions, runs, events, native Pi entries and checkpoint
+references. S3 stores private Git bundles. Local Compose runs PostgreSQL and RustFS with persistent Docker
 volumes. The runtime's local archive directories are disposable caches.
 The last committed checkpoint pair is authoritative; commands are never replayed
 automatically. See [Phase 4 setup and API](docs/phase-4.md).
@@ -73,11 +72,19 @@ together. The timeline, later checkpoints and published GitHub changes remain
 available. New work continues from the selected version.
 
 Migrations run with `npm start`. For separately managed services, apply
-`npm run db:migrate` before starting the API and worker. Existing TAR checkpoints
-remain readable. New checkpoints commit the TAR as a single binary file in a
-private Git repository. S3 stores an initial Git bundle followed by incremental
-bundles. Git decides when to delta-compress the file. Restoring a version needs
-its ancestor bundles. Pi history is still saved separately.
+`npm run db:migrate` before starting the API and worker. Migrations through 011 keep older
+TAR, single-blob bundle and S3 history checkpoints readable.
+
+Each checkpoint pairs a workspace version with a conversation head. Pi entries
+are appended by their native IDs, with a separate rolling checksum for recovery. Restoring an older head and continuing creates a separate branch
+that shares the earlier entries. The worker captures the workspace after potentially
+mutating turns and skips identical uploads. A read-only run reuses the existing
+workspace and saves its new conversation position at the end.
+
+Docker transfers files as temporary, sorted GNU TAR archives with normalized
+modification times. The worker streams regular files into a bare Git tree and
+stores the archive layout separately in that tree to preserve permissions, symlinks
+and empty directories. It never checks out project paths on the host.
 
 **Retention (migration 009).** The worker keeps the latest 20 checkpoints per
 session by default. Set `ZUSE_RETAINED_CHECKPOINTS` before starting the worker
@@ -101,7 +108,7 @@ Legacy filesystem sessions remain on disk. The app no longer reads them.
 HTTP API → PostgreSQL run + outbox → Redis/BullMQ → separate Pi/Docker worker
                                                        ↓
                                               model gateway → provider
-        ↘ PostgreSQL (metadata/events/leases) + S3 (workspace/Pi history)
+        ↘ PostgreSQL (metadata/events/leases/Pi history) + S3 (workspace bundles)
 ```
 
 The container entrypoint executes tools only: no model connection, agent loop or
@@ -116,7 +123,7 @@ executor directly using built-in type stripping.
 - `src/sandbox/archive.ts`: bounded binary archive transfer; archives are never extracted on the host.
 - `src/sessions/store.ts`: checkpoint types, persistence contract and checksums.
 - `src/sessions/session.ts`: durable history, checkpoint boundaries and recovery.
-- `src/sessions/postgres-store.ts`: database advisory locks, transactional checkpoint references and S3-backed history.
+- `src/sessions/postgres-store.ts` manages database advisory locks and publishes checkpoint references transactionally.
 - `src/db/`: PostgreSQL connections, migration execution and owner-scoped queries.
 - `migrations/`: checksummed SQL schema migrations.
 - `src/storage/s3.ts`: bounded S3 uploads/downloads and object cleanup.

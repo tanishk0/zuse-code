@@ -1,8 +1,9 @@
 # Sandbox recovery and model changes
 
 The session UUID identifies persistent work, not a particular Docker container.
-Workspace archives and native Pi history live in object storage; PostgreSQL points
-to the last committed pair. There is no age-based checkpoint expiry in this app.
+PostgreSQL stores incremental Pi history and the last committed checkpoint.
+Object storage holds workspace bundles and legacy transcripts. Restore requires
+both stores. See [checkpoint retention](../README.md#run).
 Never delete the PostgreSQL/object-storage volumes to fix startup.
 
 ## Starting and returning
