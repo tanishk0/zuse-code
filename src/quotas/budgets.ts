@@ -69,7 +69,7 @@ export class Budgets {
       COALESCE(sum(CASE WHEN r.status='running' THEN GREATEST(0,extract(epoch FROM (clock_timestamp()-r.started_at))*1000) ELSE compute_ms END) FILTER(WHERE r.started_at>=date_trunc('hour',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),0)::float8 AS hourly,
       COALESCE(sum(CASE WHEN r.status='running' THEN GREATEST(0,extract(epoch FROM (clock_timestamp()-r.started_at))*1000) ELSE compute_ms END) FILTER(WHERE r.started_at>=date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),0)::float8 AS daily
       FROM runs r JOIN sessions s ON s.id=r.session_id WHERE s.owner_id=$1`, [owner])).rows[0];
-    const stored = (await this.pool.query("SELECT COALESCE(sum(bytes),0)::float8 AS bytes FROM stored_objects WHERE owner_id=$1", [owner])).rows[0].bytes;
+    const stored = (await this.pool.query("SELECT COALESCE(sum(bytes),0)::float8 AS bytes FROM storage_usage WHERE owner_id=$1", [owner])).rows[0].bytes;
     const web = (await this.pool.query("SELECT count(*)::int AS hourly FROM web_requests WHERE owner_id=$1 AND created_at>clock_timestamp()-interval '1 hour'", [owner])).rows[0];
     const resets = (await this.pool.query(`SELECT
       (date_trunc('hour',now() AT TIME ZONE 'UTC')+interval '1 hour') AT TIME ZONE 'UTC' AS hourly,
@@ -84,7 +84,7 @@ export class Budgets {
       await lockQuota(client);
       const row = (await client.query("SELECT owner_id FROM sessions WHERE id=$1 AND status!='deleted'", [session])).rows[0];
       if (!row) throw new HttpError(404, "Session not found.");
-      const total = (await client.query("SELECT COALESCE(sum(bytes),0)::float8 AS bytes FROM stored_objects WHERE owner_id=$1", [row.owner_id])).rows[0].bytes;
+      const total = (await client.query("SELECT COALESCE(sum(bytes),0)::float8 AS bytes FROM storage_usage WHERE owner_id=$1", [row.owner_id])).rows[0].bytes;
       if (total + bytes > this.limits.storageBytes) throw new HttpError(429, "Saved storage allowance exhausted; delete unused sessions.");
       await client.query("INSERT INTO stored_objects(object_key,owner_id,session_id,bytes) VALUES($1,$2,$3,$4)", [key, row.owner_id, session, bytes]);
     });

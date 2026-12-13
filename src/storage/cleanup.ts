@@ -12,6 +12,7 @@ export async function finishDeletion(store: PostgresSessionStore) {
   await objects.removeSession(id);
   await transaction(client, async () => {
     await client.query("DELETE FROM stored_objects WHERE session_id=$1", [id]);
+    await client.query("DELETE FROM session_entries WHERE session_id=$1", [id]);
     await client.query("UPDATE sessions SET cleanup_completed_at=now() WHERE id=$1 AND status='deleted'", [id]);
   });
 }
@@ -32,6 +33,13 @@ async function prune(store: PostgresSessionStore) {
   )
   DELETE FROM checkpoints c WHERE session_id=$1 AND NOT EXISTS (SELECT 1 FROM keep WHERE id=c.id)`,
     [id, quotaSettings().retainedCheckpoints]);
+
+  await client.query(`WITH RECURSIVE heads AS (
+    SELECT COALESCE(history_head,history_hash) AS head FROM checkpoints WHERE session_id=$1 AND history_key IS NULL
+    UNION SELECT COALESCE(history_head,history_hash) FROM runs WHERE session_id=$1 AND history_key IS NULL
+  ), keep AS (
+    SELECT head FROM heads UNION SELECT e.parent FROM session_entries e JOIN keep k ON e.head=k.head WHERE e.session_id=$1
+  ) DELETE FROM session_entries e WHERE session_id=$1 AND NOT EXISTS (SELECT 1 FROM keep WHERE head=e.head)`, [id]);
 
   const stale = await client.query(`SELECT object_key FROM stored_objects o
     WHERE session_id=$1 AND created_at < now()-interval '1 hour'
