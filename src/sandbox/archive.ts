@@ -9,7 +9,7 @@ const MAX_ARCHIVE_BYTES = 280 * 1024 * 1024;
 export async function transferArchive(container: string, file: string, direction: "save" | "restore") {
   if (direction === "restore" && (await stat(file)).size > MAX_ARCHIVE_BYTES) throw new Error("Checkpoint archive is too large.");
   const args = direction === "save"
-    ? ["exec", "--user", "1000:1000", container, "tar", "--exclude=node_modules", "--exclude=./.next", "-C", "/workspace", "-cf", "-", "."]
+    ? ["exec", "--user", "1000:1000", container, "tar", "--format=gnu", "--sort=name", "--mtime=@0", "--exclude=node_modules", "--exclude=./.next", "-C", "/workspace", "-cf", "-", "."]
     : ["exec", "-i", "--user", "1000:1000", container, "tar", "--exclude=node_modules", "--exclude=./.next", "--no-same-owner", "--no-overwrite-dir", "-C", "/workspace", "-xf", "-"];
   const child = spawn("docker", args, { shell: false, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   let diagnostic = "";
