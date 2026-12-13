@@ -1,4 +1,4 @@
-// Extracts bounded page text and searches through Brave without forwarding cookies, credentials or executable web content.
+// Extracts bounded public page text and normalizes search results for the worker.
 import { convert } from "html-to-text";
 import { SafeHttp, publicUrl } from "./http.js";
 import { webSettings, type WebSettings } from "./config.js";
@@ -20,26 +20,35 @@ export class WebService {
     return { url: response.url, contentType: type, text: text.slice(0, this.settings.maxChars), truncated: text.length > this.settings.maxChars, untrustedContent: true };
   }
   async search(query: string, signal?: AbortSignal) {
-    if (!this.settings.searchKey) throw new Error("Web search is not configured. Set ZUSE_BRAVE_SEARCH_API_KEY on the worker.");
+    const { searchKey, searchProvider } = this.settings;
+    if (!searchKey) throw new Error("Web search is not configured. Set ZUSE_TAVILY_API_KEY or ZUSE_BRAVE_SEARCH_API_KEY on the worker.");
     if (!query.trim() || query.length > 600 || query.trim().split(/\s+/).length > 75) throw new Error("Search query must contain at most 600 characters and 75 words.");
-    const url = new URL("https://api.search.brave.com/res/v1/web/search");
-    url.search = new URLSearchParams({ q: query, count: "5", text_decorations: "false" }).toString();
+    const tavily = searchProvider === "tavily";
+    const url = new URL(tavily ? "https://api.tavily.com/search" : "https://api.search.brave.com/res/v1/web/search");
+    const request: RequestInit = { signal: this.signal(signal), redirect: "error" };
+    if (tavily) {
+      request.method = "POST";
+      request.headers = { Authorization: `Bearer ${searchKey}`, "Content-Type": "application/json" };
+      request.body = JSON.stringify({ query, search_depth: "basic", max_results: 5 });
+    } else {
+      url.search = new URLSearchParams({ q: query, count: "5", text_decorations: "false" }).toString();
+      request.headers = { accept: "application/json", "X-Subscription-Token": searchKey };
+    }
     try {
-      const response = await this.searchTransport(url, { signal: this.signal(signal), redirect: "error", headers: {
-        accept: "application/json", "X-Subscription-Token": this.settings.searchKey,
-      } });
+      const response = await this.searchTransport(url, request);
       if (!response.ok) { await response.body?.cancel(); throw new Error("Search provider rejected the request."); }
       if (!response.body) throw new Error("Empty search response.");
       let bytes = 0; const chunks: Uint8Array[] = [];
       for await (const chunk of response.body) { bytes += chunk.length; if (bytes > this.settings.maxBytes) throw new Error("Search response too large."); chunks.push(chunk); }
-      const data = JSON.parse(Buffer.concat(chunks).toString()) as { web?: { results?: Array<{ title?: string; url?: string; description?: string }> } };
-      const results = (Array.isArray(data.web?.results) ? data.web!.results : []).slice(0, 5).flatMap((result) => {
+      const data = JSON.parse(Buffer.concat(chunks).toString());
+      const items = tavily ? data.results : data.web?.results;
+      const results = (Array.isArray(items) ? items : []).slice(0, 5).flatMap((result) => {
         try { return [{ title: String(result.title ?? "").slice(0, 300), url: publicUrl(result.url ?? "", this.settings.blockedHosts).href,
-          description: String(result.description ?? "").slice(0, 1000) }]; } catch { return []; }
+          description: String(result.content ?? result.description ?? "").slice(0, 1000) }]; } catch { return []; }
       });
       // A provider diagnostic or unexpected snippet must not echo the worker's subscription token into Pi history.
-      const redact = (value: string) => value.split(this.settings.searchKey!).join("[REDACTED]");
+      const redact = (value: string) => value.split(searchKey).join("[REDACTED]");
       return { query: redact(query), results: results.map((item) => ({ title: redact(item.title), url: redact(item.url), description: redact(item.description) })), untrustedContent: true };
-    } catch { throw new Error("Web search failed, timed out or was rate limited. Check the worker's Brave configuration; provider credentials are not exposed."); }
+    } catch { throw new Error(`Web search failed, timed out or was rate limited. Check the worker's ${searchProvider} configuration.`); }
   }
 }
