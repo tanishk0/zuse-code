@@ -99,7 +99,7 @@ test("reviews bind explicit approval to immutable trees and publishing reconcile
   async function checkpoint(session: string, extra?: string) {
     const store = await PostgresSessionStore.open(repository, objects, session, owner), saved = await store.committed();
     const sandbox = await DockerSandbox.create(undefined, { archive: extra ? saved.archive : fixture.latest });
-    try { if (extra) await sandbox.execute("write", { path: "later.txt", content: extra }); await store.commit(saved.history, "test changes", (file) => sandbox.checkpoint(file)); }
+    try { if (extra) await sandbox.execute("write", { path: "later.txt", content: extra }); await store.commit([], "test changes", (file) => sandbox.checkpoint(file)); }
     finally { await sandbox.dispose(); await store.close(); }
   }
   async function publication(id: string) { for (let i = 0; i < 500; i++) { const row = await service.publishing.get(owner, id); if (["succeeded", "failed"].includes(row.status)) return row; await delay(100); } throw new Error("Publication did not settle."); }

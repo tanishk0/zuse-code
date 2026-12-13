@@ -148,7 +148,7 @@ test("a killed worker is fenced and cleaned up without replaying its partial com
     const checkpoint = stale.state.checkpoint!.id;
     stale.setFence(run, claimed.lease_token);
     await assert.rejects(stale.verifyFence(), /lease/);
-    await assert.rejects(stale.commit("stale history", "must not publish", async () => { throw new Error("Should not reach workspace capture."); }), /lease/);
+    await assert.rejects(stale.commit([], "must not publish", async () => { throw new Error("Should not reach workspace capture."); }), /lease/);
     await stale.close();
     assert.equal((await h.repository.session(session, h.owner)).checkpoint_id, checkpoint);
     assert.equal(await finishRun(h.repository, run, claimed.lease_token, "completed"), false);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { testArchive, readNote } from "../support/archive.js";
 import { test } from "node:test";
 import { DeleteBucketCommand } from "@aws-sdk/client-s3";
 import { database, migrate } from "../../src/db/database.js";
@@ -31,7 +31,7 @@ test("retention preserves Git dependencies and retries interrupted storage clean
     const orphan = `sessions/${id}/runs/abandoned.jsonl`;
     try {
       for (let i = 0; i < 13; i++) {
-        const saved = await store.commit("history " + i, "version " + i, file => writeFile(file, "workspace " + i));
+        const saved = await store.commit([{ head: String(i), entry: "history " + i + "\n" }], "version " + i, async file => testArchive(file, "workspace " + i));
         checkpoints.push(saved.id);
       }
       await pool.query(`INSERT INTO reviews(id,session_id,checkpoint_id,artifact_key,artifact_hash,revision,tree_sha,base_sha)
@@ -58,15 +58,30 @@ test("retention preserves Git dependencies and retries interrupted storage clean
     assert.equal(notices.length, 1);
     const kept = (await pool.query("SELECT id FROM checkpoints ORDER BY created_at")).rows.map(row => row.id);
     assert.deepEqual(kept, [0,1,2,10,11,12].map(i => checkpoints[i]));
-    assert.equal((await objects.inventorySession(id)).length, kept.length * 2);
-    assert.equal((await pool.query("SELECT 1 FROM stored_objects")).rowCount, kept.length * 2);
+    assert.equal((await objects.inventorySession(id)).length, kept.length);
+    assert.equal((await pool.query("SELECT 1 FROM stored_objects")).rowCount, kept.length);
     const reopened = await PostgresSessionStore.open(repository, objects, id, owner);
     try {
       for (const i of [2,11,12]) {
         const saved = await reopened.committed(checkpoints[i]);
-        assert.equal(await readFile(saved.archive, "utf8"), "workspace " + i);
-        assert.equal(saved.history, "history " + i);
+        assert.equal(readNote(saved.archive), "workspace " + i);
+        assert.equal(saved.history, Array.from({ length: i + 1 }, (_, n) => `history ${n}\n`).join(""));
       }
+      // Simulate pre-011 storage, then continue from each format.
+      for (const format of ["database", "s3"]) {
+        const old = await reopened.committed();
+        const { id: version, historyHash } = old.checkpoint;
+        const key = format === "s3" ? `sessions/${id}/old.jsonl` : null;
+        if (key) await objects.putText(key, old.history);
+        else await pool.query("INSERT INTO session_entries(session_id,head,entry) VALUES($1,$2,$3)", [id, historyHash, old.history]);
+        await pool.query("UPDATE checkpoints SET history_head=NULL,history_key=$2 WHERE id=$1", [version, key]);
+        assert.equal((await reopened.committed()).history, old.history);
+        const head = randomUUID();
+        await reopened.commit([{ head, entry: "continued\n" }], format, async () => assert.fail(), false);
+        assert.equal((await reopened.committed()).history, old.history + "continued\n");
+      }
+      await pool.query("UPDATE session_entries SET entry='corrupt' WHERE session_id=$1 AND head='2'", [id]);
+      await assert.rejects(reopened.committed(checkpoints[2]), /History integrity check failed/);
     } finally { await reopened.close(); }
   } finally {
     if (previous === undefined) delete process.env.ZUSE_RETAINED_CHECKPOINTS;

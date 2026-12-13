@@ -1,5 +1,6 @@
 // Tests real PostgreSQL, S3 storage, HTTP ownership/validation and Docker-backed agent runs without using paid model tokens.
 import assert from "node:assert/strict";
+import { testArchive } from "../support/archive.js";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -75,7 +76,7 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
   const sessionIds: string[] = [];
   try {
     await migrate(pool); await migrate(pool); await objects.initialize();
-    assert.equal((await pool.query("SELECT count(*) FROM schema_migrations")).rows[0].count, "9");
+    assert.equal((await pool.query("SELECT count(*) FROM schema_migrations")).rows[0].count, "11");
     await repository.user(owner); await repository.user(other);
     await worker.start();
     assert.equal((await app.inject({ url: "/sessions" })).statusCode, 401);
@@ -123,6 +124,20 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
     assert.ok(requests[2]?.includes("Remember orchid-api-93 in a file."));
     const followupEvents = (await app.inject({ url: `/runs/${followup.json().run_id}/events`, headers })).body;
     assert.match(followupEvents, /orchid-api-93/);
+    const versionsAfterRead = (await pool.query("SELECT * FROM checkpoints WHERE session_id=$1 ORDER BY created_at", [id])).rows;
+    assert.equal(versionsAfterRead.filter(v => v.workspace_key).length, 2, "only import and write need bundles");
+    assert.equal(versionsAfterRead.at(-1).workspace_key, null);
+    assert.ok(versionsAfterRead.every(v => v.git_commit && !v.history_key));
+    assert.equal(new Set(versionsAfterRead.map(v => v.history_hash)).size, versionsAfterRead.length);
+    const entries = await pool.query("SELECT head,parent,entry FROM session_entries WHERE session_id=$1", [id]);
+    for (const row of entries.rows) {
+      const entry = JSON.parse(row.entry);
+      assert.equal(row.head, entry.id);
+      if (entry.parentId) assert.equal(row.parent, entry.parentId);
+    }
+    assert.equal(entries.rows.filter(r => JSON.parse(r.entry).type === "session").length, 1);
+    assert.equal(entries.rows.filter(r => JSON.parse(r.entry).message?.role === "user").length, 2);
+    assert.equal((await pool.query("SELECT 1 FROM runs WHERE session_id=$1 AND history_key IS NOT NULL", [id])).rowCount, 0);
     assert.equal(await readFile(join(workspace, "original.txt"), "utf8"), "host stays unchanged");
     // Verify database and advisory-lock protection independently of HTTP checks.
     await worker.worker.pause();
@@ -160,11 +175,11 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
     await repository.requestCancel(interrupted, owner);
     worker.worker.resume();
     // A failed object upload must not advance the durable checkpoint reference.
-    class FailingStorage extends ObjectStorage { override async putText() { throw new Error("simulated S3 outage"); } }
+    class FailingStorage extends ObjectStorage { override async putFile() { throw new Error("simulated S3 outage"); } }
     const failingObjects = new FailingStorage(options);
     const broken = await PostgresSessionStore.open(repository, failingObjects, id, owner);
     const checkpoint = broken.state.checkpoint!.id;
-    await assert.rejects(broken.commit("new history", "failure", (path) => writeFile(path, "partial archive")), /simulated S3 outage/);
+    await assert.rejects(broken.commit([{ head: randomUUID(), entry: "new history" }], "failure", async path => testArchive(path, "partial archive")), /simulated S3 outage/);
     assert.equal((await repository.session(id, owner)).checkpoint_id, checkpoint);
     await broken.close(); failingObjects.close();
     const disconnected = await PostgresSessionStore.open(repository, objects, id, owner);
@@ -203,7 +218,16 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
     assert.equal((await restore(initial, latest)).statusCode, 204);
     assert.equal((await restore(initial, latest)).statusCode, 409);
     assert.deepEqual((await app.inject({ url: `/sessions/${id}/history`, headers })).json(), []);
-    assert.equal((await restore(latest, initial)).statusCode, 204);
+    responses.push(res => reply(res, undefined, "Fresh branch."));
+    const fork = await submit(randomUUID(), "Continue from the original import.");
+    assert.equal(fork.statusCode, 202, fork.body);
+    await waitForRun(fork.json().run_id);
+    const branched = (await repository.session(id, owner)).checkpoint_id;
+    assert.notEqual(branched, initial);
+    const forkedHistory = (await app.inject({ url: `/sessions/${id}/history`, headers })).body;
+    assert.match(forkedHistory, /Fresh branch/);
+    assert.doesNotMatch(forkedHistory, /orchid-api-93/);
+    assert.equal((await restore(latest, branched)).statusCode, 204);
     assert.match((await app.inject({ url: `/sessions/${id}/history`, headers })).body, /orchid-api-93/);
     // All 101 rows share a timestamp. Inserting another run between reads must not shift the boundary.
     await pool.query(`INSERT INTO runs(id,session_id,instruction,status)
@@ -231,6 +255,7 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
     objects.removeSession = removeSession;
     await cleanStorage(repository, objects, message => assert.fail(message));
     assert.ok((await repository.session(id, owner, true)).cleanup_completed_at);
+    assert.equal((await pool.query("SELECT 1 FROM session_entries WHERE session_id=$1", [id])).rowCount, 0);
     assert.equal((await objects.inventorySession(id)).length, 0);
     assert.equal((await pool.query("SELECT 1 FROM stored_objects WHERE session_id=$1", [id])).rowCount, 0);
     assert.equal((await app.inject({ method: "DELETE", url: `/sessions/${id}`, headers })).statusCode, 204);
