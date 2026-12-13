@@ -1,4 +1,5 @@
 // Verifies real Pi/gateway streaming across idle intervals, stalled streams, hard deadlines and explicit cancellation without provider calls.
+import { localTools } from "./support/local-tools.js";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
@@ -59,7 +60,7 @@ async function fixture(
   const agent = await createMinimalAgent(
     config,
     workspace,
-    undefined,
+    localTools(workspace),
     undefined,
     modelGateway(budgets, config, "run", "fence", text => events.push({ type: "model.retry", text })),
   );

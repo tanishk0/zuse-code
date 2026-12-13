@@ -1,4 +1,5 @@
 // Tests the real Pi loop against a scripted local model server, including tools, follow-ups and cancellation.
+import { localTools } from "./support/local-tools.js";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -63,7 +64,7 @@ async function harness(reply: (body: RequestBody, response: ServerResponse) => v
     apiKey: "test-secret-not-a-provider-key", baseUrl: `http://127.0.0.1:${address.port}/v1`,
     model: "fixture-model", contextWindow: 32768, maxTokens: 4096, timeoutMs,
   };
-  const agent = await createMinimalAgent(config, workspace);
+  const agent = await createMinimalAgent(config, workspace, localTools(workspace));
   return { agent, workspace, requests, config, async close() {
     agent.dispose();
     const closed = new Promise<void>((accept, reject) => server.close((error) => error ? reject(error) : accept()));

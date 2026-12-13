@@ -37,7 +37,7 @@ function emptyResources(toolWorkspace?: string, environmentDescription?: string)
 }
 
 export async function createMinimalAgent(config: AgentConfig, workspace: string,
-  remote?: { tools: ToolDefinition[]; toolWorkspace: string; environmentDescription?: string },
+  remote: { tools: ToolDefinition[]; toolWorkspace: string; environmentDescription?: string },
   persistence?: { manager: SessionManager; onHistory: () => Promise<void>; onTurnEnd: () => Promise<void> },
   stream?: StreamFunction, extras: { tools?: ToolDefinition[]; shouldPause?: () => boolean } = {}) {
   const cwd = resolve(workspace);
@@ -63,20 +63,20 @@ export async function createMinimalAgent(config: AgentConfig, workspace: string,
   const model = modelRuntime.getModel("zuse", config.model);
   if (!model) throw new Error("Could not configure the selected model.");
   const toolNames = ["read", "write", "edit", "bash", "grep", "find", "ls"];
-  if (remote?.tools.some((tool) => tool.name === "installDependencies")) toolNames.push("installDependencies");
+  if (remote.tools.some((tool) => tool.name === "installDependencies")) toolNames.push("installDependencies");
   const extraTools = extras.tools ?? [];
   if (extraTools.some((tool) => !["webSearch", "webFetch", "askUser"].includes(tool.name)) || new Set(extraTools.map((tool) => tool.name)).size !== extraTools.length)
     throw new Error("Additional agent tools must come from the explicit trusted tool allowlist.");
-  if (remote && (remote.tools.length !== toolNames.length ||
-      toolNames.some((name) => !remote.tools.some((tool) => tool.name === name)))) {
+  if (remote.tools.length !== toolNames.length ||
+      toolNames.some((name) => !remote.tools.some((tool) => tool.name === name))) {
     throw new Error("Remote execution requires an explicit adapter for every enabled tool.");
   }
   const { session } = await createAgentSession({
     cwd, agentDir: resolve(cwd, ".zuse"), model, modelRuntime,
     tools: [...toolNames, ...extraTools.map((tool) => tool.name)],
-    ...(remote ? { customTools: [...remote.tools, ...extraTools], noTools: "builtin" as const } : { customTools: extraTools }),
+    customTools: [...remote.tools, ...extraTools], noTools: "builtin",
     thinkingLevel: "off",
-    resourceLoader: emptyResources(remote?.toolWorkspace, remote?.environmentDescription),
+    resourceLoader: emptyResources(remote.toolWorkspace, remote.environmentDescription),
     sessionManager: persistence?.manager ?? SessionManager.inMemory(cwd),
     settingsManager: SettingsManager.inMemory({ retry: { enabled: false } }),
   });

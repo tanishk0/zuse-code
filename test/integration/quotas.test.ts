@@ -1,4 +1,5 @@
 // Exercises concurrent quota admission, persistent throttles, fencing and real Pi streaming against isolated PostgreSQL and a fake provider.
+import { localTools } from "../support/local-tools.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -122,7 +123,7 @@ test("budgets remain atomic across clients, durable across restarts and enforced
     await pool.query("DELETE FROM model_requests");
     const config = { ...model, contextWindow: 32768, baseUrl: `http://127.0.0.1:${address.port}/v1`, timeoutMs: 5000, apiKey: "upstream-only-secret" };
     const gatewayBudgets = new Budgets(pool, { ...limits, hourlyTokens: 50000, weeklyTokens: 500000 });
-    const agent = await createMinimalAgent({ ...config, apiKey: "gateway-managed" }, root, undefined, undefined, modelGateway(gatewayBudgets, config, run, fence));
+    const agent = await createMinimalAgent({ ...config, apiKey: "gateway-managed" }, root, localTools(root), undefined, modelGateway(gatewayBudgets, config, run, fence));
     try {
       assert.equal(await agent.prompt("Say hello.", () => {}), "completed");
       assert.equal(requests, 1); assert.equal((await budgets.usage(owner)).tokens.hourly, 80);
