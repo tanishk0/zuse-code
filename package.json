@@ -24,7 +24,7 @@
     "test:docker": "tsx --test --test-concurrency=1 test/docker/*.test.ts",
     "test:github:live": "tsx --test test/live/github.test.ts",
     "test:web:live": "tsx --env-file-if-exists=.env --test test/live/web.test.ts",
-    "sandbox:build": "docker build -t zuse-tools:pi-1.8.0-deps1 docker/sandbox",
+    "sandbox:build": "docker build -t zuse-tools:pi-1.8.0-browser1 docker/sandbox",
     "ui": "vite --config web/vite.config.ts",
     "build:ui": "tsc -p web/tsconfig.json && vite build --config web/vite.config.ts",
     "test:ui": "playwright test",
