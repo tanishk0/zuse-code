@@ -1,29 +1,6 @@
-<!-- Explains saved-session storage, checkpoint consistency, CLI commands and recovery limitations. -->
-# Phase 3: persistence and recovery
+# Phase 3 persistence and recovery (historical)
 
-The Docker backend now preserves both workspace files and Pi conversation history.
-The local backend remains an ephemeral development option.
-
-Phase 4 supersedes this filesystem adapter as the default: PostgreSQL/S3 now owns
-new saved sessions. Use `--storage local` for the historical workflow below.
-
-## Try it
-
-```powershell
-npm run dev -- --storage local
-# Note the printed session UUID. Ask for a file change, then /exit.
-npm run dev -- --storage local --list
-npm run dev -- --storage local --session <UUID>
-# /history shows prior messages. Send another instruction to restore the workspace.
-```
-
-`/sleep` saves and removes sandbox compute immediately. The next instruction
-provisions a new container from the checkpoint. Automatic shutdown happens after
-15 minutes without an active run; closing the app also saves and removes compute.
-For a short development demonstration, use `--idle-timeout-ms 5000`.
-`--sessions-dir <directory>` changes local storage. Listing requires neither
-model credentials nor a running Docker engine. Reopening uses the current deployment
-model configuration and API key while retaining the saved workspace and Pi history.
+This document records the retired filesystem design. For current setup and recovery, see [the README](../README.md) and [sandbox recovery](sandbox-recovery.md).
 
 ## Storage and consistency
 

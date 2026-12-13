@@ -20,8 +20,7 @@ retain their data when containers are recreated. `/readyz` in the real API check
 database, bucket, a recent worker heartbeat and the installed Docker image.
 
 Open the same saved session and send the next instruction. The worker reconstructs
-its files and Pi context from the checkpoint. If a long-lived CLI's idle container
-was stopped or deleted, the next prompt reconstructs it too. Commands from an
+its files and Pi context from the checkpoint. Commands from an
 interrupted run are never replayed automatically. Changes after the last successful
 checkpoint can be lost in a crash; the UI retains the interrupted run separately.
 
@@ -87,7 +86,7 @@ ZUSE_CONTEXT_WINDOW=32768
 ZUSE_MAX_OUTPUT_TOKENS=4096
 ```
 
-API model discovery/submission, worker execution and Docker CLI prompts read current
+API model discovery/submission and worker execution read current
 settings between runs. A claimed run holds one snapshot for its agent and gateway;
 an edit cannot swap its credentials midway through a tool loop. Keys are never
 stored in session metadata or passed to the coding container. Invalid or blank

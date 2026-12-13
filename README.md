@@ -2,7 +2,7 @@
 # Zuse Code
 
 A TypeScript cloud coding agent built incrementally with Pi SDK **1.8.0**.
-Phases 1–10 are implemented: a minimal React browser workspace, terminal conversations, model streaming, isolated
+Zuse includes a React browser workspace, model streaming, isolated
 Docker tools, saved-session recovery, a PostgreSQL/S3-backed API, Redis/BullMQ workers,
 and a trusted model gateway with durable quotas. GitHub App OAuth and repository
 sessions are available after [App registration and configuration](docs/phase-7.md).
@@ -59,25 +59,9 @@ its original configuration until it finishes. Explicit environment overrides tak
 precedence; restart environment-only deployments after changing those variables.
 See [sandbox recovery and token accounting](docs/sandbox-recovery.md).
 
-```powershell
-npm run dev -- --help
-npm run dev
-npm run dev -- --list
-npm run dev -- --session <session-UUID>
-npm run dev -- --workspace examples/fixture --prompt "Read sum.mjs and its test. Fix any addition bug without editing tests. Run node --test sum.test.mjs and report the actual result."
-```
+The worker runs file and shell tools in Docker under `/workspace`. Each instruction restores the saved files and conversation in a fresh sandbox. The worker removes the sandbox when the run ends.
 
-**Docker is the default backend.** The input directory is copied into `/workspace`
-in a new container. Host files remain unchanged. Each Docker chat gets a printed
-session UUID. `/exit`, a one-shot command ending, or 15 minutes of idle time saves
-the workspace and removes compute. Reopen with `--session <UUID>`; the next
-instruction restores files into a fresh container with Pi's prior context.
-`/history` shows saved messages/tool results without thinking blocks; `/sleep`
-immediately saves and removes compute. Ctrl+C stops an active run and leaves an
-interactive chat available; at the prompt it exits. SIGTERM stops execution and
-exits. A failed one-shot run returns a nonzero code.
-
-**PostgreSQL and S3 are the default storage backend.** PostgreSQL stores users,
+PostgreSQL stores users,
 sessions, runs, events and checkpoint references; S3 stores workspace archives and
 native Pi history. Local Compose runs PostgreSQL and RustFS with persistent Docker
 volumes. The runtime's local archive directories are disposable caches.
@@ -107,34 +91,13 @@ reservations. It waits at least an hour from ledger registration before removing
 these objects. Deleting a session hides it immediately and attempts full object
 cleanup without that delay. The worker retries incomplete deletions. Quota is
 released only after storage confirms removal. Database records such as run
-instructions and events remain soft-deleted. Local filesystem sessions are unchanged.
+instructions and events remain soft-deleted.
 
-Old filesystem sessions remain untouched. To use the Phase 3 adapter explicitly:
-
-```powershell
-npm run dev -- --storage local --list
-npm run dev -- --storage local --session <old-session-UUID>
-```
-
-The Phase 1 backend remains available explicitly for trusted local development:
-
-```powershell
-npm run dev -- --backend local --workspace examples/fixture
-```
-
-Local mode executes commands with the host's permissions and environment. The
-workspace path is not a local security boundary. Docker mode never falls back to
-host execution if container provisioning or a remote tool fails.
+Legacy filesystem sessions remain on disk. The app no longer reads them.
 
 ## Execution flow
 
 ```text
-CLI → Pi AgentSession (host) → model endpoint (host)
-          ↓ tool call
-      Docker adapter → docker exec → Pi tool implementation (container)
-          ↑                              ↓
-      Zuse events ← tool result / partial output
-
 HTTP API → PostgreSQL run + outbox → Redis/BullMQ → separate Pi/Docker worker
                                                        ↓
                                               model gateway → provider
@@ -148,12 +111,11 @@ executor directly using built-in type stripping.
 
 - `src/agent.ts`: model/session configuration, remote-tool allowlist and explicit cancellation without active-run deadlines.
 - `src/events.ts`: stable assistant/tool events, bounded display text, best-effort key redaction; no thinking blocks.
-- `src/cli.ts`: terminal chat, backend selection, interrupts and lifecycle cleanup.
 - `src/sandbox/docker.ts`: workspace import, container lifecycle and remote Pi tool definitions.
 - `src/sandbox/process.ts`: Docker CLI transport using argument arrays, output bounds and timeouts; no host shell interpolation.
 - `src/sandbox/archive.ts`: bounded binary archive transfer; archives are never extracted on the host.
-- `src/sessions/store.ts`: local metadata, immutable checkpoint pairs, checksums and exclusive locking.
-- `src/sessions/session.ts`: durable history, checkpoint boundaries, idle shutdown and recovery.
+- `src/sessions/store.ts`: checkpoint types, persistence contract and checksums.
+- `src/sessions/session.ts`: durable history, checkpoint boundaries and recovery.
 - `src/sessions/postgres-store.ts`: database advisory locks, transactional checkpoint references and S3-backed history.
 - `src/db/`: PostgreSQL connections, migration execution and owner-scoped queries.
 - `migrations/`: checksummed SQL schema migrations.
@@ -174,8 +136,7 @@ cleanup before another tool can start. If process cleanup cannot be confirmed,
 the sandbox is disabled and container termination is attempted. Background servers
 and long-running watchers spanning tool calls are intentionally unsupported here.
 
-The adapter exposes partial tool output; the CLI prints finalized tool output to
-avoid repeating cumulative chunks. Tool failures go back to Pi for correction.
+The adapter exposes partial tool output. Tool failures go back to Pi for correction.
 A completed run means execution ended; it does not guarantee a solved task.
 
 ## Sandbox limits
@@ -222,7 +183,7 @@ These remain local development boundaries, not a claim of public multi-tenant sa
 Docker hardening and the spec's public-release isolation gate still apply.
 
 No project/global extensions, skills, prompt templates or configuration are
-auto-loaded. Docker conversations are persisted; explicit local mode is still ephemeral. Model prices are not configured;
+auto-loaded. Docker conversations are persisted. Model prices are not configured;
 zero placeholder prices do not represent billed costs.
 
 ## Verify
@@ -263,7 +224,7 @@ it runs real containers and fails if Docker is unavailable. It checks all seven
 file/shell tools plus the trusted npm installer, parallel independent workspaces, host-file preservation, resource settings,
 disk exhaustion, credential boundaries, cancellation, deadlines, detached-child
 cleanup, container removal and the host Pi loop calling remote tools. It also tests
-archive fidelity, saved context across app restarts, real idle shutdown, checkpoint
+archive fidelity, saved context across app restarts, sandbox cleanup, checkpoint
 integrity, real public package installation, offline lifecycle/build/test execution,
 lockfile updates, and recovery from an app killed during a shell command. Test files run
 serially to avoid competing with each other's intentionally short deadlines.
@@ -281,7 +242,7 @@ Development mode accepts trusted workspace aliases. GitHub mode uses browser
 sessions and authorized repository selection; see [Phase 7 setup](docs/phase-7.md). **Agent
 runs now execute in a separate BullMQ worker** and survive API shutdown. See
 [Phase 5 operation and guarantees](docs/phase-5.md) and [Phase 6 quotas](docs/phase-6.md).
-The API/worker path enforces quotas; the direct CLI remains unmetered trusted development tooling.
+The API/worker path enforces quotas.
 The browser consumes persisted SSE activity with reconnect/replay. The project
 still requires the isolation and deployment work described in the spec before public access.
 

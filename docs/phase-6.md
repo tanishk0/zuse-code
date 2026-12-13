@@ -38,11 +38,6 @@ Run setup with workers stopped when upgrading an existing deployment. Both API
 and worker check for migration 003. Every instance must use the same quota
 configuration and PostgreSQL database. No separate gateway process is required.
 
-The direct `npm run dev` CLI is trusted development tooling. It connects directly
-to the configured provider, bypasses token/run admission, and must not be exposed
-as a user execution endpoint. PostgreSQL-backed CLI uploads still count toward
-storage. The public product path is the authenticated API plus worker.
-
 ## Defaults
 
 All limits are positive configurable integers; see `.env.example`.
@@ -126,7 +121,7 @@ succeeds. Initializing sessions count toward capacity until they become ready
 or failed. Abandoned imports are detected under the session advisory lock, and the
 next instruction retries the original import in the same session. Migration 009 adds
 worker cleanup of abandoned reservations, superseded histories and expired
-checkpoints. See [storage retention](../README.md#run). The direct CLI is outside global sandbox admission.
+checkpoints. See [storage retention](../README.md#run).
 
 `GET /usage` requires normal API authentication and returns only that user's
 tokens, remaining allowance, compute, stored bytes, limits and UTC reset times.

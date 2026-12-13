@@ -27,7 +27,7 @@ npm run worker
 Compose adds Redis on `127.0.0.1:16379`, with append-only persistence, a named volume,
 and no key eviction. Setup adds the missing Redis URL and applies migration 002
 without changing existing credentials. Stop any old Phase 4 API before upgrading.
-The API does not require the model API key; the worker and direct CLI do.
+The API does not require the model API key; the worker does.
 Development uses the same `.env` for convenience, but deployment environments can
 give the upstream key only to the worker.
 
@@ -37,8 +37,7 @@ execution lease defaults to 30 seconds with a 500 ms control/heartbeat check.
 `ZUSE_EXECUTION_HOST` identifies one Docker daemon: workers sharing that daemon
 must use the same value, and workers on different daemons must use distinct values.
 
-The terminal CLI remains a direct development interface; use API + worker for
-durable background delivery. Initial trusted-fixture session import still happens
+Initial trusted-fixture session import still happens
 during API session creation. Agent instructions, tools and subsequent container
 lifecycle run in the worker. GitHub import is a later phase.
 

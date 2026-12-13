@@ -95,17 +95,7 @@ deletion of a successfully published checkpoint. See the [storage retention poli
 for cleanup of abandoned uploads and older checkpoint versions.
 
 The app uses disposable OS-temp directories only to stage archive upload/download.
-They are removed when the session store closes. `.zuse/sessions/` is not used by
-the default database backend. Prior filesystem sessions are untouched and remain
-available via `npm run dev -- --storage local --session <old-id>`.
-
-The CLI now defaults to PostgreSQL/S3 too:
-
-```powershell
-npm run dev
-npm run dev -- --list
-npm run dev -- --session <database-session-id>
-```
+They are removed when the session store closes. Older filesystem sessions remain untouched and cannot be opened by the app.
 
 ## Background execution
 
@@ -116,8 +106,7 @@ tokens guard tool admission, checkpoints and final state. See [Phase 5](phase-5.
 for operation, cancellation, deadlines and interrupted-worker recovery.
 
 Worker concurrency defaults to two. Weekly/hourly model and compute quotas are
-implemented in [Phase 6](phase-6.md). Worker jobs remove their sandbox after checkpointing and cleanup; the
-direct interactive CLI retains the 15-minute idle policy.
+implemented in [Phase 6](phase-6.md). Worker jobs remove their sandbox after checkpointing.
 
 GitHub login/repositories/PRs, SSE, frontend UI, deployment packaging, cloud resource
 provisioning, retention quotas and the public multi-tenant isolation gate remain

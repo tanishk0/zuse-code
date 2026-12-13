@@ -109,8 +109,7 @@ protocols, credentials in URLs and malformed Git refs are rejected.
 Existing run/history/cancel/delete endpoints remain owner-scoped. Mutating
 cookie-authenticated requests require an Origin matching `ZUSE_PUBLIC_ORIGIN`;
 the browser supplies this. Requests cannot mix repository and development
-workspace inputs. The direct development CLI rejects GitHub-backed sessions,
-so it cannot bypass the repository access checks.
+workspace inputs.
 
 ## Execution and credential boundaries
 
