@@ -80,8 +80,24 @@ test("HTTP, DNS cancellation and unexpected compression fail within bounded requ
     await assert.rejects(stalledDns.get("https://example.org", AbortSignal.timeout(30), 1000), /DNS/);
   } finally { await new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }); }
 });
+test("Tavily basic search returns public snippets in the shared format", async () => {
+  const settings = webSettings({ ZUSE_TAVILY_API_KEY: "test-token" });
+  const service = new WebService(settings, undefined, async (url, init) => {
+    assert.equal(String(url), "https://api.tavily.com/search");
+    assert.equal(init?.method, "POST");
+    assert.equal(init?.redirect, "error");
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer test-token");
+    assert.deepEqual(JSON.parse(String(init?.body)), { query: "docs", search_depth: "basic", max_results: 5 });
+    return Response.json({ results: [
+      { title: "Docs", url: "https://example.org/api", content: "Example test-token" },
+      { url: "http://localhost/" },
+    ] });
+  });
+  assert.deepEqual(await service.search("docs"), { query: "docs", untrustedContent: true,
+    results: [{ title: "Docs", url: "https://example.org/api", description: "Example [REDACTED]" }] });
+});
 test("Brave requests use only the fixed provider, bounded snippets and sanitized errors", async () => {
-  const settings = { ...webSettings({}), searchKey: "search-secret", blockedHosts: [] };
+  const settings = webSettings({ ZUSE_BRAVE_SEARCH_API_KEY: "search-secret", ZUSE_TAVILY_API_KEY: "other-key" });
   let calls = 0;
   const service = new WebService(settings, undefined, async (input, init) => {
     calls++; const url = new URL(String(input));
