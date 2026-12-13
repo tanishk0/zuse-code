@@ -22,6 +22,36 @@ async function fixture() {
   return directory;
 }
 
+test("browser actions survive checkpoints, capture errors and images, and stop before shell tools", { timeout: 90000 }, async () => {
+  const directory = await fixture();
+  await writeFile(join(directory, "index.html"), `<label>Name<input></label><button>Save</button>
+    <script>document.querySelector("button").onclick = () => {
+      document.body.append("Saved " + document.querySelector("input").value);
+      console.warn("clicked"); throw new Error("test error");
+    }</script>`);
+  const sandbox = await DockerSandbox.create(directory);
+  try {
+    await assert.rejects(sandbox.execute("browser_open", { url: "https://example.com/" }), /localhost/);
+    await sandbox.execute("browser_open", { url: "http://127.0.0.1:8080/" });
+    const tree = text(await sandbox.execute("browser_snapshot", {}));
+    const input = tree.match(/textbox "Name".*?ref=(\w+)/)?.[1];
+    const button = tree.match(/button "Save".*?ref=(\w+)/)?.[1];
+    assert.ok(input && button, tree);
+    await sandbox.execute("browser_interact", { action: "fill", ref: input, value: "Ada" });
+    await sandbox.checkpoint(join(directory, "saved.tar"));
+    await sandbox.execute("browser_interact", { action: "click", ref: button });
+    assert.match(text(await sandbox.execute("browser_snapshot", {})), /Saved Ada/);
+    assert.match(text(await sandbox.execute("browser_console", {})), /clicked[\s\S]*test error/);
+    const image = (await sandbox.execute("browser_screenshot", {})).content.find(part => part.type === "image");
+    assert.ok(image && image.mimeType === "image/jpeg" && image.data.startsWith("/9j/"));
+    await sandbox.execute("bash", { command: "echo done" });
+    await assert.rejects(sandbox.execute("browser_snapshot", {}), /browser_open/);
+  } finally {
+    await sandbox.dispose();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("Pi tools act on independent Docker copies with resource and credential boundaries", { timeout: 90000 }, async () => {
   const directory = await fixture();
   const sandboxes: DockerSandbox[] = [];

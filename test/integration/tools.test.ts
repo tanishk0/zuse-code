@@ -121,6 +121,28 @@ test("askUser checkpoints, skips subsequent tools and continues exactly once aft
   } finally { await h.close(); }
 });
 
+test("a worker sends a real preview screenshot once and keeps image bytes out of storage", { timeout: 90000 }, async () => {
+  const h = await harness();
+  try {
+    const session = await h.session();
+    h.responses.push(
+      res => reply(res, [{ name: "browser_open", args: { url: "http://127.0.0.1:8080/README.md", command: "python3 -m http.server 8080 --bind 127.0.0.1" } }]),
+      res => reply(res, [{ name: "browser_screenshot", args: {} }]),
+      res => reply(res, [{ name: "browser_snapshot", args: {} }]),
+      res => reply(res, [], "Checked the preview."));
+    const run = await h.service.start(h.owner, session, "Verify the preview.");
+    await h.worker();
+    const result = await h.settled(run);
+    assert.equal(result.status, "completed", result.error);
+    assert.ok(JSON.stringify(h.requests[2].messages).includes("data:image/jpeg;base64,/9j/"));
+    assert.doesNotMatch(JSON.stringify(h.requests[3].messages), /base64,/);
+    assert.match(JSON.stringify(h.requests[3].messages), /fixture/);
+    const store = await PostgresSessionStore.open(h.repository, h.objects, session, h.owner);
+    try { assert.doesNotMatch((await store.committed()).history, /"mimeType":"image\/jpeg"/); }
+    finally { await store.close(); }
+  } finally { await h.close(); }
+});
+
 test("real Pi invokes trusted web tools with metering while its sandbox remains offline", { timeout: 90000 }, async () => {
   let searches = 0, fetches = 0;
   const settings = { ...webSettings({}), blockedHosts: [], searchKey: "brave-test-secret" };
