@@ -10,7 +10,6 @@
     "start": "tsx src/start-local.ts",
     "eval": "node --env-file-if-exists=.env evals/cli.mjs",
     "test:eval": "tsx --test test/evals.test.ts",
-    "dev": "tsx --env-file-if-exists=.env src/cli.ts",
     "api": "tsx --env-file-if-exists=.env src/api/server.ts",
     "worker": "tsx --env-file-if-exists=.env src/jobs/main.ts",
     "infra:up": "docker compose -p zuse-code up -d --wait",
