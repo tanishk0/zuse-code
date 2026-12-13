@@ -60,7 +60,7 @@ Dependencies and `.next` caches use disposable volumes rather than source
 checkpoint space. They are excluded from saves/restores, including old checkpoints
 containing partial installs. Source files, package-lock.json and conversation
 remain durable. After restore, call `installDependencies` again before build/test.
-The new image tag is `zuse-tools:pi-1.8.0-deps1`; `npm start` builds it if absent.
+The image tag is `zuse-tools:pi-1.8.0-browser1`. `npm start` builds it if absent.
 Coding containers have 2 CPUs, 3 GiB RAM and a 512 MiB source tmpfs. The downloader
 has 4 GiB RAM, a 2 GiB workspace and 1 GiB temporary cache; installs are bounded to
 ten minutes and streamed dependency transfers to 2 GiB/three minutes. Cancellation

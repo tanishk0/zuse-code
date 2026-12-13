@@ -130,11 +130,22 @@ executor directly using built-in type stripping.
 - `docker/sandbox/executor.ts`: executes Pi's read/write/edit/bash/grep/find/ls implementations in Linux.
 - `docker/sandbox/cleanup.ts`: terminates tool processes, including detached children, while preserving the container's idle PID 1.
 
-All remote tools execute sequentially per sandbox. After every tool, remaining
-background processes are killed. Cancellation and tool timeouts perform the same
-cleanup before another tool can start. If process cleanup cannot be confirmed,
-the sandbox is disabled and container termination is attempted. Background servers
-and long-running watchers spanning tool calls are intentionally unsupported here.
+Remote tools execute sequentially. The sandbox cleans up shell processes after every
+command. If cleanup fails, Zuse disables the sandbox and attempts to terminate it.
+
+### Browser previews
+
+`browser_open` starts a foreground server and headless Chromium in the offline coding
+sandbox. For static files, use `http://127.0.0.1:8080/` and omit the command.
+For Vite, use `npm run dev -- --host 127.0.0.1 --port 5173` with the matching URL.
+Only local HTTP previews are supported. No host port is published.
+
+Use `browser_snapshot` to get element references, then `browser_interact` to click,
+fill, press keys or scroll. `browser_console` reports recent messages and page errors.
+`browser_screenshot` sends a 1024 × 720 JPEG to the vision model on the next turn.
+Saved transcripts keep the text summary only. Checkpoints pause and resume the
+preview. File, shell and dependency tools close it, so reopen it after edits.
+Harbor evals continue to use the original seven file and shell tools.
 
 The adapter exposes partial tool output. Tool failures go back to Pi for correction.
 A completed run means execution ended; it does not guarantee a solved task.
@@ -149,7 +160,7 @@ A completed run means execution ended; it does not guarantee a solved task.
 | Writable source workspace | 512 MiB tmpfs for coding, owned by UID 1000 |
 | Dependencies / Next build cache | Separate disposable Docker volumes, removed with the container |
 | Temporary files | 64 MiB tmpfs |
-| Tool duration | No default deadline; explicit tool-call timeouts and Stop are supported |
+| Tool duration | Browser calls default to 35 seconds. Shell commands support explicit timeouts and Stop. |
 | Run duration | No active-run deadline or hourly/daily compute-time quota |
 | Tool transport output | 2 MiB per call |
 | Imported workspace | 2 MiB/file, 32 MiB total, 5,000 files |
