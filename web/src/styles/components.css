@@ -36,7 +36,8 @@
 .primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #102014;
+  color: #112420;
+  box-shadow: inset 0 1px 0 #ffffff40;
   font-weight: 550;
 }
 @media (hover: hover) and (pointer: fine) {
@@ -51,12 +52,12 @@
 }
 .quiet.selected {
   background: var(--raised);
-  border-color: #566052;
+  border-color: #515e5c;
 }
 @media (hover: hover) and (pointer: fine) {
   .quiet:hover:not(:disabled) {
     background: var(--raised);
-    border-color: #566052;
+    border-color: #515e5c;
   }
 }
 .danger {

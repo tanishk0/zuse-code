@@ -14,7 +14,7 @@
     margin-left: 0.125rem;
   }
   .brand-logo {
-    width: 11.25rem;
+    width: 9rem;
   }
   .home {
     padding: 3.4375rem 2.25rem;
@@ -163,7 +163,7 @@
     padding-left: 4rem;
   }
   .home {
-    padding: 6.5625rem 1.5rem 2rem;
+    padding: 4.75rem 1.125rem 1.5rem;
   }
   .home-inner {
     padding: 0;
@@ -171,9 +171,9 @@
   .home-heading {
     margin-bottom: 1.875rem;
   }
-  .home-heading .eyebrow {
-    font-size: 0.6875rem;
-    margin-bottom: 1.4375rem;
+  .zuse-bot {
+    width: 6rem;
+    margin-bottom: 0.75rem;
   }
   .home-heading h1 {
     font-size: clamp(1.6875rem, 7vw, 2.375rem);
@@ -203,16 +203,14 @@
   .home-composer textarea {
     font-size: 0.9375rem;
     padding: 1rem;
-    min-height: 9.75rem;
+    min-height: 7rem;
   }
   .start-task {
-    min-width: 6.875rem;
-    min-height: 2.875rem;
-    padding: 0.625rem 1.125rem;
-    font-size: 0.875rem;
+    min-height: 2.75rem;
+    padding: 0.5rem 0.75rem;
   }
   .task-footer {
-    gap: 0.75rem;
+    padding-left: 0.75rem;
   }
   .model-control {
     max-width: 55%;

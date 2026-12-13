@@ -3,31 +3,43 @@
   min-height: 0;
   overflow-y: auto;
   display: flex;
-  padding: 4.75rem 3.25rem;
+  padding: 2rem 3.25rem;
+  background: radial-gradient(ellipse at 50% 30%, #a4d9cb08, transparent 60%);
 }
 .home-inner {
-  width: min(100%, 48.75rem);
+  width: min(100%, 45rem);
   margin: auto;
   padding: 1.25rem 0 1.875rem;
 }
 .home-heading {
-  margin-bottom: 2.375rem;
-}
-.home-heading .eyebrow {
-  display: flex;
-  align-items: center;
-  gap: 0.6875rem;
+  text-align: center;
   margin-bottom: 2rem;
 }
-.brand-dot {
-  width: 0.625rem;
-  height: 0.625rem;
-  background: var(--accent);
-  border-radius: 0.125rem;
-  box-shadow: 0 0 0.875rem #ade8ad16;
+.zuse-bot {
+  display: block;
+  width: 8rem;
+  margin: 0 auto 1rem;
+  color: var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .bot-eyes {
+    transform-origin: 64px 37px;
+    animation: blink 6s infinite;
+  }
+}
+@keyframes blink {
+  0%,
+  46%,
+  50%,
+  100% {
+    transform: scaleY(1);
+  }
+  48% {
+    transform: scaleY(0.1);
+  }
 }
 .home-heading h1 {
-  font-size: clamp(2.125rem, 3.8vw, 3.1875rem);
+  font-size: clamp(2.125rem, 3.4vw, 2.625rem);
   letter-spacing: -0.035em;
   font-weight: 600;
   margin: 0;
@@ -38,10 +50,10 @@
 .source-fields {
   display: flex;
   flex-direction: column;
-  gap: 1.1875rem;
+  gap: 0.875rem;
   border: 0;
   padding: 0;
-  margin: 0 0 1.75rem;
+  margin: 0 0 1.125rem;
   min-width: 0;
 }
 .source-fields label + label {
@@ -93,28 +105,28 @@
   align-items: center;
   gap: 1rem;
   min-width: 0;
-  min-height: 3.6875rem;
-  padding: 0 1.3125rem;
-  border: 1px solid #3b403c;
+  min-height: 3.125rem;
+  padding: 0 1rem;
+  border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: #ffffff01;
+  background: var(--panel);
   color: #e1e5df;
 }
 @media (hover: hover) and (pointer: fine) {
   .source-control:hover {
-    border-color: #596258;
+    border-color: #515e5c;
   }
 }
 .source-control:focus-within {
   border-color: var(--accent);
-  box-shadow: 0 0 0 0.1875rem #ade8ad08;
+  box-shadow: 0 0 0 0.1875rem var(--accent-soft);
 }
 .source-control input,
 .source-control select {
   border: 0;
   background: transparent;
   padding: 0;
-  height: 3.5625rem;
+  height: 3rem;
   font-size: 0.9375rem;
   outline: none;
   appearance: none;
@@ -131,21 +143,22 @@
   border-color: #303632;
 }
 .load-branches {
-  min-height: 3.6875rem;
+  min-height: 3.125rem;
   font-size: 0.75rem;
   border-radius: var(--radius);
   padding: 0 0.875rem;
   color: #b8c1b7;
 }
 .composer {
-  border: 1px solid #3b403c;
-  border-radius: var(--radius);
-  background: #ffffff02;
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  background: var(--raised);
+  box-shadow: 0 4px 16px #0002;
   overflow: hidden;
 }
 .composer:focus-within {
   border-color: var(--accent);
-  box-shadow: 0 0 0 0.1875rem #ade8ad08;
+  box-shadow: 0 0 0 0.1875rem var(--accent-soft);
 }
 .composer textarea {
   border: 0;
@@ -165,8 +178,8 @@
 }
 .home-composer textarea {
   display: block;
-  min-height: 10.375rem;
-  padding: 1.1875rem 1.375rem;
+  min-height: 8rem;
+  padding: 1rem 1.125rem;
   font-size: 1rem;
 }
 .task-footer {
@@ -174,8 +187,8 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 1.25rem;
-  margin-top: 1.5rem;
+  gap: 0.5rem;
+  padding: 0 0.75rem 0.75rem 1.125rem;
 }
 .model-control {
   display: flex;
@@ -184,7 +197,7 @@
   gap: 0.5rem;
   min-width: 0;
   max-width: 60%;
-  color: #8d998d;
+  color: var(--accent);
 }
 .model-select {
   border: 0;
@@ -193,18 +206,17 @@
   max-width: 100%;
   height: 2rem;
   font-size: 0.75rem;
-  color: #a2aca0;
+  color: #c1cac7;
   overflow: hidden;
   text-overflow: ellipsis;
   padding: 0 0.3125rem 0 0;
 }
 .start-task {
   margin-left: auto;
-  min-height: 3.125rem;
-  min-width: 8.25rem;
-  padding: 0.625rem 1.5625rem;
-  font-size: 1rem;
-  gap: 1.125rem;
+  min-height: 2.5rem;
+  padding: 0.5rem 1rem;
+  font-size: 0.875rem;
+  border-radius: var(--radius);
 }
 .new-task > .notice {
   margin-top: 1.25rem;
@@ -217,5 +229,5 @@
   color: #929a90;
   font-size: 0.75rem;
   line-height: 1.8;
-  margin: 2.5625rem 0 0;
+  margin: 1.5rem 0 0;
 }
