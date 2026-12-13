@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
-import { SessionStore } from "../src/sessions/store.js";
+import { SessionStore } from "./support/session-store.js";
 
 const config = { apiKey: "never-store-this-key", baseUrl: "http://localhost/v1", model: "test",
   contextWindow: 32768, maxTokens: 4096, timeoutMs: 10000 };
@@ -36,7 +36,6 @@ test("saved session metadata can be reopened and rejects invalid path IDs", asyn
   const reopened = await SessionStore.open(root, id);
   try {
     assert.equal(reopened.state.model.model, "test");
-    assert.equal((await SessionStore.list(root))[0]?.id, id);
     await assert.rejects(SessionStore.read(root, "../escape"), /UUID/);
     await assert.rejects(SessionStore.open(root, randomUUID()), /ENOENT/);
   } finally { await reopened.close(); await rm(root, { recursive: true, force: true }); }

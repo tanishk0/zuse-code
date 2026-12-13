@@ -1,4 +1,4 @@
-// Exercises real archive restoration, durable Pi context, idle compute shutdown and interrupted-run recovery in Docker.
+// Exercises real archive restoration, durable Pi context, interrupted-run recovery in Docker.
 import assert from "node:assert/strict";
 import { fork, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
@@ -9,12 +9,25 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { SavedSession } from "../../src/sessions/session.js";
-import { atomicWrite, SessionStore } from "../../src/sessions/store.js";
+import { atomicWrite, SessionStore } from "../support/session-store.js";
 import { DockerSandbox } from "../../src/sandbox/docker.js";
 import { dockerCommand } from "../../src/sandbox/process.js";
 import type { AgentConfig } from "../../src/config.js";
 import type { AgentEvent } from "../../src/events.js";
+
+async function createSession(config: AgentConfig, workspace: string, { root }: { root: string }) {
+  const store = await SessionStore.create(root, config);
+  try {
+    const sandbox = await DockerSandbox.create(workspace, { sessionId: store.state.id });
+    try {
+      const history = JSON.stringify(SessionManager.inMemory(store.directory).getHeader()) + "\n";
+      await store.commit(history, "initial import", file => sandbox.checkpoint(file));
+    } finally { await sandbox.dispose(); }
+    return await SavedSession.open(config, store.state.id, { store });
+  } catch (error) { await store.close(); throw error; }
+}
 
 function reply(res: ServerResponse, text?: string, tool?: { name: string; args: object }) {
   const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: `call-${Math.random()}`, type: "function",
@@ -46,7 +59,7 @@ test("workspace archives preserve binary files, executable modes, symlinks, adde
   }
 });
 
-test("session survives app restart and idle shutdown with prior messages in the next model request", { timeout: 120000 }, async () => {
+test("session survives app restart with prior messages in the next model request", { timeout: 120000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), "zuse-persist-"));
   const workspace = join(root, "input");
   const { mkdir } = await import("node:fs/promises"); await mkdir(workspace);
@@ -67,28 +80,23 @@ test("session survives app restart and idle shutdown with prior messages in the 
   const config: AgentConfig = { apiKey: "test-private-key", baseUrl: `http://127.0.0.1:${address.port}/v1`, model: "test",
     contextWindow: 32768, maxTokens: 4096, timeoutMs: 30000 };
   let session: SavedSession | undefined;
-  const options = { root: join(root, "sessions"), idleTimeoutMs: 150 };
+  const options = { root: join(root, "sessions") };
   try {
-    session = await SavedSession.create(config, workspace, options);
+    session = await createSession(config, workspace, options);
     const id = session.id;
-    const firstContainer = session.containerName!;
     assert.equal(await session.prompt("Remember orchid-73 in a file.", () => {}), "completed");
+    const firstContainer = session.containerName!;
     await session.close(); session = undefined;
     await assert.rejects(dockerCommand(["inspect", firstContainer]), /no such/i);
     // Changing the input directory must not change the restored workspace.
     await writeFile(join(workspace, "original.txt"), "host-only-change");
-    session = await SavedSession.open(config, id, options);
+    session = await SavedSession.open(config, id, { store: await SessionStore.open(options.root, id) });
     assert.equal(session.containerName, undefined);
     const events: AgentEvent[] = [];
     assert.equal(await session.prompt("Read the file I asked you to remember.", (event) => events.push(event)), "completed");
     assert.ok(requests[2]?.includes("Remember orchid-73 in a file."));
     assert.ok(events.some((event) => event.type === "tool.completed" && event.text.includes("orchid-73")));
-    assert.ok((await session.history()).some((message) => message.role === "user"));
-    // Wait for the timer, not the explicit /sleep path.
-    const deadline = Date.now() + 12000;
-    while (session.containerName && Date.now() < deadline) await delay(50);
-    assert.equal(session.containerName, undefined, "idle timer did not remove compute");
-    assert.equal(await session.prompt("Continue after idle shutdown.", () => {}), "completed");
+    assert.match(await readFile(join(session.store.directory, `run-${session.store.state.lastRun!.id}.jsonl`), "utf8"), /"role":"user"/);
     assert.equal(await readFile(join(workspace, "original.txt"), "utf8"), "host-only-change");
   } finally {
     await session?.close();
@@ -97,7 +105,7 @@ test("session survives app restart and idle shutdown with prior messages in the 
   }
 });
 
-test("CLI sessions resume with current model credentials and replace lost idle compute", { timeout: 90000 }, async () => {
+test("Sessions resume with current model credentials and replace lost idle compute", { timeout: 90000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), "zuse-rotation-"));
   const workspace = join(root, "input");
   const { mkdir } = await import("node:fs/promises"); await mkdir(workspace);
@@ -114,15 +122,15 @@ test("CLI sessions resume with current model credentials and replace lost idle c
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   const address = server.address(); assert.ok(address && typeof address !== "string");
   let current: AgentConfig = { apiKey: "original-key", model: "original-model", baseUrl: `http://127.0.0.1:${address.port}/v1`, contextWindow: 32768, maxTokens: 4096 };
-  const options = { root: join(root, "sessions"), configSource: () => current };
+  const options = { root: join(root, "sessions") };
   let session: SavedSession | undefined;
   try {
-    session = await SavedSession.create(current, workspace, options);
+    session = await createSession(current, workspace, options);
     const id = session.id;
     assert.equal(await session.prompt("Remember this task across model changes.", () => {}), "completed");
     await session.close();
     current = { ...current, model: "replacement-model", apiKey: "replacement-key", maxTokens: 2048 };
-    session = await SavedSession.open(current, id, options);
+    session = await SavedSession.open(current, id, { store: await SessionStore.open(options.root, id) });
     const events: AgentEvent[] = [];
     assert.equal(await session.prompt("Read the saved file.", (event) => events.push(event)), "completed");
     assert.equal(JSON.parse(requests[2]!.body).model, "replacement-model");
@@ -133,7 +141,9 @@ test("CLI sessions resume with current model credentials and replace lost idle c
     assert.equal(await session.prompt("Continue after Docker lost the idle container.", () => {}), "completed");
     assert.match(requests[4]!.body, /Read the saved file/);
     current = { ...current, model: "third-model", apiKey: "third-key" };
-    assert.equal(await session.prompt("Continue without restarting the CLI.", () => {}), "completed");
+    await session.close();
+    session = await SavedSession.open(current, id, { store: await SessionStore.open(options.root, id) });
+    assert.equal(await session.prompt("Continue with the new model.", () => {}), "completed");
     assert.equal(JSON.parse(requests[6]!.body).model, "third-model");
     assert.equal(requests[6]!.authorization, "Bearer third-key");
     assert.equal(session.store.state.model.model, "third-model");
@@ -154,7 +164,7 @@ test("an interrupted run is marked failed and an orphan container is removed wit
     const input = join(root, "input"); const { mkdir } = await import("node:fs/promises"); await mkdir(input);
     await writeFile(join(input, "saved.txt"), "checkpoint");
     const options = { root: join(root, "sessions") };
-    session = await SavedSession.create(config, input, options);
+    session = await createSession(config, input, options);
     const id = session.id;
     await session.close(); session = undefined;
     const state = await SessionStore.read(options.root, id);
@@ -164,7 +174,7 @@ test("an interrupted run is marked failed and an orphan container is removed wit
     await atomicWrite(join(options.root, id, "state.json"), JSON.stringify(state));
     orphan = await DockerSandbox.create(input, { sessionId: id });
     await orphan.execute("write", { path: "uncommitted.txt", content: "not checkpointed" });
-    session = await SavedSession.open(config, id, options);
+    session = await SavedSession.open(config, id, { store: await SessionStore.open(options.root, id) });
     assert.equal(session.store.state.lastRun?.status, "failed");
     assert.equal(session.store.state.checkpoint?.id, checkpoint.id);
     assert.match(session.store.state.recovery!, /interrupted/);
@@ -201,7 +211,7 @@ test("a killed app is recovered from the committed pair without replaying its pa
   try {
     const { mkdir } = await import("node:fs/promises"); const input = join(root, "input"); await mkdir(input);
     await writeFile(join(input, "original.txt"), "saved");
-    session = await SavedSession.create(config, input, { root: sessions });
+    session = await createSession(config, input, { root: sessions });
     id = session.id; await session.close(); session = undefined;
     child = fork(fileURLToPath(new URL("../support/crash-worker.ts", import.meta.url)), [sessions, id, JSON.stringify(config)], {
       execArgv: ["--import", "tsx"], stdio: ["ignore", "pipe", "pipe", "ipc"],
@@ -219,7 +229,7 @@ test("a killed app is recovered from the committed pair without replaying its pa
     // The crashed process cannot release its lock: let the storage lease become stale.
     const deadline = Date.now() + 15000;
     while (!session) {
-      try { session = await SavedSession.open(config, id, { root: sessions }); }
+      try { session = await SavedSession.open(config, id, { store: await SessionStore.open(sessions, id) }); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ELOCKED" || Date.now() >= deadline) throw error;
         await delay(250);
@@ -227,7 +237,7 @@ test("a killed app is recovered from the committed pair without replaying its pa
     }
     assert.equal(requests, 1, "opening a crashed session must not call the model");
     assert.equal(session.store.state.lastRun?.status, "failed");
-    assert.ok((await session.history()).some((message) => message.role === "user"));
+    assert.match(await readFile(join(session.store.directory, `run-${session.store.state.lastRun!.id}.jsonl`), "utf8"), /"role":"user"/);
     const events: AgentEvent[] = [];
     assert.equal(await session.prompt("Check recovery without replaying the command.", (event) => events.push(event)), "completed");
     assert.ok(events.some((event) => event.type === "tool.completed" && event.text.includes("restored-without-replay")));
@@ -253,7 +263,7 @@ test("an unreadable workspace fails saving without replacing the checkpoint or d
   try {
     const { mkdir } = await import("node:fs/promises"); const input = join(root, "input"); await mkdir(input);
     await writeFile(join(input, "original.txt"), "saved");
-    session = await SavedSession.create({ apiKey: "test-key", model: "test", baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    session = await createSession({ apiKey: "test-key", model: "test", baseUrl: `http://127.0.0.1:${address.port}/v1`,
       contextWindow: 32768, maxTokens: 4096, timeoutMs: 20000 }, input, { root: join(root, "sessions") });
     id = session.id;
     const checkpoint = session.store.state.checkpoint!.id;

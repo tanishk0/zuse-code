@@ -174,14 +174,6 @@ export class PostgresSessionStore implements SessionPersistence {
     // Retain uploaded objects on ambiguous database failure; object GC is a later concern.
     if (!result.rowCount) throw new Error("Run disappeared before its history was saved.");
   }
-  async readRunHistory(id: string) {
-    this.assertOwned();
-    const row = (await this.client.query("SELECT history_key,history_hash FROM runs WHERE id=$1 AND session_id=$2", [id, this.state.id])).rows[0];
-    if (!row?.history_key) return undefined;
-    const history = await this.objects.text(row.history_key);
-    if (createHash("sha256").update(history).digest("hex") !== row.history_hash) throw new Error("Run history integrity check failed.");
-    return history;
-  }
   async close() {
     if (this.closed) return;
     this.closed = true;
