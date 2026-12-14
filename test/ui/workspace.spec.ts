@@ -969,6 +969,31 @@ test("development login rejects a bad token and keeps the valid token out of URL
   ).toBeVisible();
   expect(page.url()).not.toContain("dddd");
 });
+test("chat accepts image selection and pasted screenshots, removes previews and sends only remaining images", async ({ page }) => {
+  await fixture(page);
+  await page.goto(`/chat/${sid}`);
+  const input = page.getByLabel("Message Zuse");
+  const bytes = await input.screenshot();
+  const picker = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Attach images" }).click();
+  await (await picker).setFiles({ name: "first.png", mimeType: "image/png", buffer: bytes });
+  await expect(page.getByAltText("Attachment 1")).toBeVisible();
+  await input.fill("Review this screenshot");
+  await input.evaluate((node, base64) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File([Uint8Array.from(atob(base64), c => c.charCodeAt(0))], "paste.png", { type: "image/png" }));
+    node.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true }));
+  }, bytes.toString("base64"));
+  await expect(page.getByAltText("Attachment 2")).toBeVisible();
+  await page.getByLabel("Remove image 1").click();
+  const request = page.waitForRequest(r => r.method() === "POST" && r.url().endsWith("/runs"));
+  await page.getByLabel("Send message").click();
+  expect((await request).postDataJSON()).toMatchObject({
+    instruction: "Review this screenshot", images: ["data:image/png;base64," + bytes.toString("base64")],
+  });
+  await expect(page.getByAltText("Attachment 1")).toHaveCount(0);
+});
+
 test("a lost response keeps the request ID until the browser confirms submission", async ({ page }) => {
   await fixture(page);
   const ids: string[] = [];
@@ -1057,6 +1082,10 @@ test("a rejected initial task keeps both the created session and full instructio
   await page
     .getByLabel("Task instruction")
     .fill("Keep this entire instruction when the first run is rejected");
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "screen.png", mimeType: "image/png", buffer: await page.getByLabel("Task instruction").screenshot(),
+  });
+  await expect(page.getByAltText("Attachment 1")).toBeVisible();
   await page.getByRole("button", { name: "Start session" }).click();
   await expect(page).toHaveURL(`/chat/${sid}`);
   await expect(page.getByRole("alert")).toContainText(
@@ -1065,6 +1094,7 @@ test("a rejected initial task keeps both the created session and full instructio
   await expect(page.getByLabel("Message Zuse")).toHaveValue(
     "Keep this entire instruction when the first run is rejected",
   );
+  await expect(page.getByAltText("Attachment 1")).toBeVisible();
 });
 test("a blocked session deletion explains the failure inside its dialog", async ({
   page,
