@@ -1,5 +1,6 @@
 // Keeps small interface icons local and consistent without a remote asset dependency.
 const paths: Record<string, string> = {
+  image: "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM3 17l5-5 4 4 4-5 5 6M14 8h.01",
   plus: "M12 5v14M5 12h14",
   "arrow-right": "M4 12h16m-6-6 6 6-6 6",
   "chevron-down": "m6 9 6 6 6-6",
