@@ -47,10 +47,10 @@ export function modelGateway(budgets: Budgets, config: AgentConfig, run: string,
           onPayload: (payload) => {
             const body = payload as { messages: unknown[]; tools?: unknown[] };
             // UTF-8 bytes overestimate text tokens; add explicit headroom for chat/template framing.
-            // JPEG base64 is transport data. Allow 4096 tokens per viewport instead.
+            // Base64 is transport data. Allow 4096 tokens per image.
             let images = 0;
             const text = JSON.stringify(payload, (key, value) => {
-              if (key !== "image_url" || !value?.url?.startsWith?.("data:image/jpeg;base64,")) return value;
+              if (key !== "image_url" || !/^data:image\/(jpeg|png|webp);base64,/.test(value?.url)) return value;
               images++;
               return "";
             });
