@@ -1,5 +1,5 @@
 // Atomically submits, claims, renews and finalizes runs with PostgreSQL fencing independent of Redis delivery.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { transaction } from "../db/database.js";
 import { HttpError, Repository } from "../db/repository.js";
 import type { RunStatus, AgentEvent } from "../events.js";
@@ -8,7 +8,22 @@ import { lockQuota, tokenUsage } from "../quotas/budgets.js";
 import { quotaSettings } from "../quotas/config.js";
 import type { AgentConfig } from "../config.js";
 
-export async function submitRun(repository: Repository, owner: string, session: string, instruction: string, model?: Omit<AgentConfig, "apiKey">, requestId?: string) {
+export async function submitRun(repository: Repository, owner: string, session: string, instruction: string, model?: Omit<AgentConfig, "apiKey">, requestId?: string, uploads: string[] = []) {
+  let bytes = 0;
+  const images = uploads.map(url => {
+    const [prefix, data, extra] = url.split(",");
+    const mimeType = prefix?.match(/^data:(image\/(?:jpeg|png|webp));base64$/)?.[1];
+    if (!mimeType || !data || extra !== undefined) throw new HttpError(400, "Expected a PNG, JPEG or WebP image.");
+    const file = Buffer.from(data, "base64");
+    bytes += file.length;
+    if (bytes > 5 * 1024 * 1024) throw new HttpError(413, "Images must total 5 MB or less.");
+    const valid = mimeType === "image/png" ? file.subarray(0, 8).toString("hex") === "89504e470d0a1a0a"
+      : mimeType === "image/jpeg" ? file.subarray(0, 3).toString("hex") === "ffd8ff"
+      : file.toString("latin1", 0, 4) === "RIFF" && file.toString("latin1", 8, 12) === "WEBP";
+    if (!valid || file.toString("base64") !== data) throw new HttpError(400, "Invalid image data.");
+    return { type: "image", mimeType, data };
+  });
+  const imageHash = images.length ? createHash("sha256").update(JSON.stringify(uploads)).digest("hex") : null;
   const client = await repository.pool.connect();
   try {
     return await transaction(client, async () => {
@@ -17,9 +32,9 @@ export async function submitRun(repository: Repository, owner: string, session: 
       if (!row) throw new HttpError(404, "Session not found.");
       // The session row lock serializes retries, even if the original run already finished.
       if (requestId) {
-        const prior = (await client.query("SELECT id,instruction FROM runs WHERE session_id=$1 AND request_id=$2", [session, requestId])).rows[0];
+        const prior = (await client.query("SELECT id,instruction,image_hash FROM runs WHERE session_id=$1 AND request_id=$2", [session, requestId])).rows[0];
         if (prior) {
-          if (prior.instruction !== instruction) throw new HttpError(409, "Request ID already used for another instruction.");
+          if (prior.instruction !== instruction || prior.image_hash !== imageHash) throw new HttpError(409, "Request ID already used for another instruction.");
           return prior.id;
         }
       }
@@ -36,8 +51,8 @@ export async function submitRun(repository: Repository, owner: string, session: 
       if (usage.hourly + reservation > limits.hourlyTokens || usage.weekly + reservation > limits.weeklyTokens)
         throw new HttpError(429, "Token allowance is insufficient for the next model reservation. Check /usage for UTC reset times.");
       const id = randomUUID();
-      await client.query("INSERT INTO runs(id,session_id,instruction,status,request_id) VALUES($1,$2,$3,'queued',$4)", [id, session, instruction, requestId]);
-      await client.query("INSERT INTO run_outbox(run_id) VALUES($1)", [id]);
+      await client.query("INSERT INTO runs(id,session_id,instruction,status,request_id,image_hash,image_count) VALUES($1,$2,$3,'queued',$4,$5,$6)", [id, session, instruction, requestId, imageHash, images.length]);
+      await client.query("INSERT INTO run_outbox(run_id,images) VALUES($1,$2)", [id, images.length ? JSON.stringify(images) : null]);
       return id;
     });
   } finally { client.release(); }
