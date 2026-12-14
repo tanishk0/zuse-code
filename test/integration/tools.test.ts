@@ -75,6 +75,91 @@ async function harness(web?: WebService) {
   };
 }
 
+test("delegate runs five independent readers concurrently, isolates failure and enforces the run cap", { timeout: 90000 }, async t => {
+  const h = await harness();
+  for (const [key, value] of Object.entries({ ZUSE_PROVIDER_CONCURRENCY: "5", ZUSE_HOURLY_TOKENS: "400000", ZUSE_MAX_SUBAGENTS: "5" })) {
+    const old = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+  }
+  try {
+    const session = await h.session();
+    const tasks = ["Inspect imports", "Find docs", "Check tests", "Locate config", "Trace routes"];
+    const pending: ServerResponse[] = [];
+    h.responses.push(res => reply(res, [{ name: "delegate", args: { tasks } }]));
+    for (const _ of tasks) h.responses.push(res => {
+      pending.push(res);
+      if (pending.length === 5) {
+        for (const reader of pending.slice(0, 2)) reply(reader, [{ name: "read", args: { path: "README.md" } }]);
+        reply(pending[2]!, [], "Found config");
+        reply(pending[3]!, [], "Found routes");
+        pending[4]!.writeHead(401); pending[4]!.end("Unauthorized");
+      }
+    });
+    h.responses.push(res => reply(res, [], "First report"), res => reply(res, [], "Second report"),
+      res => reply(res, [{ name: "delegate", args: { tasks: ["Try another"] } }]), res => reply(res));
+    await h.worker();
+    const id = await h.service.start(h.owner, session, "Parent-only context");
+    const run = await h.settled(id);
+    assert.equal(run.status, "completed", run.error);
+    assert.equal(h.requests.length, 10);
+    assert.match(JSON.stringify(h.requests[0].messages), /fewest investigators/);
+    for (const request of h.requests.slice(1, 6)) {
+      assert.deepEqual(request.tools.map((tool: any) => tool.function.name).sort(), ["find", "grep", "ls", "read"]);
+      const messages = JSON.stringify(request.messages);
+      assert.match(messages, /read-only investigator/);
+      assert.doesNotMatch(messages, /Parent-only context/);
+      assert.equal(tasks.filter(task => messages.includes(task)).length, 1);
+    }
+    for (const request of h.requests.slice(6, 8)) assert.match(JSON.stringify(request.messages.at(-1)), /fixture/);
+    const summary = JSON.stringify(h.requests[8].messages.at(-1));
+    for (const result of ["First report", "Second report", "Found config", "Found routes", "Investigation failed"]) assert.ok(summary.includes(result), summary);
+    assert.match(JSON.stringify(h.requests[9].messages.at(-1)), /0 investigations remaining/);
+    assert.equal((await h.repository.pool.query("SELECT 1 FROM model_requests WHERE run_id=$1 AND finished_at IS NOT NULL", [id])).rowCount, 10);
+  } finally { await h.close(); }
+});
+
+test("stopping a run cancels its investigator and releases the model reservation", { timeout: 90000 }, async () => {
+  const h = await harness();
+  try {
+    const session = await h.session();
+    h.responses.push(res => reply(res, [{ name: "delegate", args: { tasks: ["Find the config"] } }]), () => {});
+    await h.worker();
+    const id = await h.service.start(h.owner, session, "Investigate");
+    for (let i = 0; i < 150 && h.requests.length < 2; i++) await delay(100);
+    await h.service.cancel(h.owner, id);
+    assert.equal((await h.settled(id)).status, "cancelled");
+    assert.equal(h.requests.length, 2);
+    assert.equal((await h.repository.pool.query("SELECT 1 FROM model_requests WHERE run_id=$1 AND finished_at IS NULL", [id])).rowCount, 0);
+  } finally { await h.close(); }
+});
+
+test("uploaded images survive queue restart and checkpoint recovery without duplication", { timeout: 90000 }, async () => {
+  const h = await harness();
+  try {
+    const session = await h.session(), requestId = randomUUID();
+    const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const send = (images: string[]) => h.app.inject({ method: "POST", url: `/sessions/${session}/runs`, headers: h.headers,
+      payload: { instruction: "Review this image", images, requestId } });
+    assert.equal((await send(["data:image/png;base64,YWJj"])).statusCode, 400);
+    assert.equal((await send(Array(5).fill(png))).statusCode, 400);
+    const first = await send([png]);
+    assert.equal(first.statusCode, 202, first.body);
+    const id = first.json().run_id;
+    await h.reopen();
+    h.responses.push(res => reply(res), res => reply(res));
+    await h.worker();
+    const run = await h.settled(id);
+    assert.equal(run.status, "completed", run.error);
+    assert.equal((await send([png])).json().run_id, id);
+    assert.equal((await send([])).statusCode, 409);
+    assert.equal((await h.repository.pool.query("SELECT images FROM run_outbox WHERE run_id=$1", [id])).rows[0].images, null);
+    await h.settled(await h.service.start(h.owner, session, "What did I send?"));
+    assert.equal(h.requests.length, 2);
+    for (const request of h.requests) assert.equal(JSON.stringify(request.messages).split("data:image/png;base64,").length, 2);
+  } finally { await h.close(); }
+});
+
 test("askUser checkpoints, skips subsequent tools and continues exactly once after API/worker restart", { timeout: 150000 }, async () => {
   const h = await harness();
   try {
