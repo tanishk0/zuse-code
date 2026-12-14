@@ -159,14 +159,24 @@ export class AgentWorker {
       // Snapshot trusted deployment settings once. Rotation affects the next run, never an active one.
       selected = { ...this.model };
       const trusted = trustedTools(this.repository, id, token, this.web);
+      const budgets = new Budgets(this.repository.pool);
+      const limits = budgets.limits;
+      const contextWindow = Math.min(selected.contextWindow, 32768);
+      const maxTokens = Math.min(selected.maxTokens, 1000);
+      // Every in-flight request reserves its entire context window.
+      const parallel = Math.min(limits.providerConcurrency, Math.max(1, Math.floor(Math.min(limits.hourlyTokens, limits.weeklyTokens) / contextWindow)));
       session = await SavedSession.open({ ...selected, apiKey: "gateway-managed" }, row.session_id, {
         store, executionToken: token, beforeTool: () => store.verifyFence(),
-        modelStream: modelGateway(new Budgets(this.repository.pool), selected, id, token,
+        delegation: { limit: limits.subagents, parallel, contextWindow, maxTokens,
+          stream: modelGateway(budgets, { ...selected, contextWindow, maxTokens }, id, token) },
+        modelStream: modelGateway(budgets, selected, id, token,
           text => append({ type: "model.retry", text })),
         trustedTools: trusted.tools, shouldPause: trusted.shouldPause,
       });
       await DockerSandbox.removeSessionContainer(row.session_id); // Clean a legacy, unleased workspace only under its session lock.
-      status = await session.prompt(row.instruction, append, controller.signal, id);
+      const images = row.image_count ? (await store.client.query("SELECT images FROM run_outbox WHERE run_id=$1", [id])).rows[0]?.images : undefined;
+      if (row.image_count && images?.length !== row.image_count) throw new Error("Missing uploaded images.");
+      status = await session.prompt(row.instruction, append, controller.signal, id, images);
       await events;
     } catch (error) {
       failure = error instanceof Error ? (selected?.apiKey ? error.message.split(selected.apiKey).join("[REDACTED]") : error.message) : "Worker execution failed.";

@@ -1,8 +1,9 @@
 // Coordinates durable Pi history, paired workspace checkpoints, and recovery without replaying interrupted runs.
 import { randomUUID } from "node:crypto";
-import type { StreamFunction } from "@earendil-works/pi-ai";
+import type { ImageContent, StreamFunction } from "@earendil-works/pi-ai";
 import { parseSessionEntries, SessionManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { createMinimalAgent } from "../agent.js";
+import { createMinimalAgent, inspectionTools } from "../agent.js";
+import { delegateTool, type Delegation } from "../tools/delegate.js";
 import type { AgentConfig } from "../config.js";
 import { redact, type AgentEvent, type RunStatus } from "../events.js";
 import { DockerSandbox } from "../sandbox/docker.js";
@@ -12,6 +13,7 @@ export interface SessionOptions {
   store: SessionPersistence;
   executionToken?: string; beforeTool?: () => Promise<void>;
   modelStream?: StreamFunction;
+  delegation?: Delegation;
   trustedTools?: ToolDefinition[]; shouldPause?: () => boolean;
 }
 export class SavedSession {
@@ -100,15 +102,17 @@ export class SavedSession {
       const tools = this.sandbox.toolDefinitions().map((tool) => ({ ...tool, execute: async (...args: Parameters<typeof tool.execute>) => {
         await this.options.beforeTool?.();
         // Even a failed command may leave partial edits. A live preview can write too.
-        if (!["read", "ls", "find", "grep"].includes(tool.name)) this.workspaceDirty = true;
+        if (!inspectionTools.includes(tool.name)) this.workspaceDirty = true;
         return tool.execute(...args);
       } }));
+      const trusted = [...this.options.trustedTools ?? []];
+      if (this.options.delegation) trusted.push(delegateTool(this.config, this.store.directory, tools, this.options.delegation));
       this.agent = await createMinimalAgent(this.config, this.store.directory,
         { tools, toolWorkspace: "/workspace" }, {
           manager: this.manager,
           onHistory: () => this.saveRunHistory(),
           onTurnEnd: async () => { if (this.workspaceDirty) await this.checkpoint("completed agent turn"); },
-        }, this.options.modelStream, { tools: this.options.trustedTools, shouldPause: this.options.shouldPause });
+        }, this.options.modelStream, { tools: trusted, shouldPause: this.options.shouldPause });
     } catch (error) { await this.sandbox.dispose(); this.sandbox = undefined; throw error; }
   }
   private async checkpoint(reason: string) {
@@ -122,7 +126,7 @@ export class SavedSession {
       this.checkpointFailed = false;
     } catch (error) { this.checkpointFailed = true; throw error; }
   }
-  async prompt(instruction: string, onEvent: (event: AgentEvent) => void, signal?: AbortSignal, runId?: string): Promise<RunStatus> {
+  async prompt(instruction: string, onEvent: (event: AgentEvent) => void, signal?: AbortSignal, runId?: string, images?: ImageContent[]): Promise<RunStatus> {
     if (this.closed || this.closing || this.active) throw new Error("Session is closed or already executing a run.");
     if (!instruction.trim()) throw new Error("Instruction must not be empty.");
     this.active = true;
@@ -140,7 +144,7 @@ export class SavedSession {
           // Announce completion only after durable workspace/history commit succeeds.
           if (event.type === "run.finished") runError = event.error;
           else onEvent(event);
-        }, signal);
+        }, signal, images);
         if (runError) this.manager!.appendCustomMessageEntry("run_outcome", `The previous run ended with status ${status}: ${runError} The task may still be unfinished. Preserve completed work and address this blocker or change approach before retrying the same action.`, false);
         try { await this.checkpoint(`run ${status}`); }
         catch {
