@@ -61,6 +61,18 @@ See [sandbox recovery and token accounting](docs/sandbox-recovery.md).
 
 The worker runs file and shell tools in Docker under `/workspace`. Each instruction restores the saved files and conversation in a fresh sandbox. The worker removes the sandbox when the run ends.
 
+For independent questions the parent can call `delegate` with up to
+`ZUSE_MAX_SUBAGENTS` tasks across the run (default 5). Each investigator starts
+with its own question and can only read, search and list workspace files.
+Model calls can overlap while Docker reads queue. Only the parent edits files
+and saves checkpoints. The parent receives summaries, including any failures.
+
+Investigators use the same model, key and usage ledger. Each has a 15-tool-call
+limit and at most 1,000 output tokens per request. To run five at once, set
+`ZUSE_PROVIDER_CONCURRENCY` to at least 5 and allow room for five concurrent
+reservations of up to 32,768 tokens each. Lower limits reduce parallelism.
+The provider can still throttle requests. Restart the worker after changing limits.
+
 PostgreSQL stores users, sessions, runs, events, native Pi entries and checkpoint
 references. S3 stores private Git bundles. Local Compose runs PostgreSQL and RustFS with persistent Docker
 volumes. The runtime's local archive directories are disposable caches.
