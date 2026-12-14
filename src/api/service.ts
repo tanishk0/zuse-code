@@ -82,7 +82,7 @@ export class SessionService {
     if (!path) throw new HttpError(409, "The initial import was interrupted. Restore this session's trusted workspace alias to retry it.");
     return this.initialize(owner, row.id, () => DockerSandbox.create(path, { sessionId: row.id }));
   }
-  async start(owner: string, id: string, instruction: string, requestId?: string) {
+  async start(owner: string, id: string, instruction: string, requestId?: string, images?: string[]) {
     if (this.closing) throw new HttpError(503, "Server is shutting down.");
     let row = await this.repository.session(id, owner);
     if (row.repository) {
@@ -90,7 +90,7 @@ export class SessionService {
       await this.github.recheck(owner, row.repository as RepositorySource);
     }
     if (row.status !== "ready") row = await this.restoreInitialization(owner, row);
-    return submitRun(this.repository, owner, id, instruction, this.model, requestId);
+    return submitRun(this.repository, owner, id, instruction, this.model, requestId, images);
   }
   async history(owner: string, id: string) {
     // Read-only history does not take the execution lock and can be inspected during a run.

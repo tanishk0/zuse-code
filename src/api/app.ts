@@ -160,11 +160,12 @@ export function createApp(service: SessionService, identities: ReadonlyMap<strin
   app.get<{ Params: { id: string }; Querystring: { before?: string; limit?: string } }>("/sessions/:id/runs", { schema: { params, querystring: {
     type: "object", additionalProperties: false, properties: { before: params.properties.id, limit: { type: "string", pattern: "^([1-9][0-9]?|100)$" } },
   } } }, async (request) => service.repository.runs(request.params.id, owner(request), request.query.before, Number(request.query.limit ?? 100)));
-  app.post<{ Params: { id: string }; Body: { instruction: string; requestId?: string } }>("/sessions/:id/runs", { schema: { params, body: {
+  app.post<{ Params: { id: string }; Body: { instruction: string; requestId?: string; images?: string[] } }>("/sessions/:id/runs", { bodyLimit: 7 * 1024 * 1024, schema: { params, body: {
     type: "object", required: ["instruction"], additionalProperties: false,
-    properties: { instruction: { type: "string", minLength: 1, maxLength: 32000, pattern: "\\S" }, requestId: params.properties.id },
+    properties: { instruction: { type: "string", minLength: 1, maxLength: 32000, pattern: "\\S" }, requestId: params.properties.id,
+      images: { type: "array", maxItems: 4, items: { type: "string" } } },
   } } }, async (request, reply) => {
-    const id = await service.start(owner(request), request.params.id, request.body.instruction, request.body.requestId);
+    const id = await service.start(owner(request), request.params.id, request.body.instruction, request.body.requestId, request.body.images);
     return reply.code(202).send({ run_id: id });
   });
   app.get<{ Params: { id: string } }>("/runs/:id", { schema: { params } }, async (request) => service.repository.run(request.params.id, owner(request)));
