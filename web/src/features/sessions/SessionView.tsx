@@ -1,3 +1,8 @@
+import {
+  AttachButton,
+  ImagePreviews,
+  useChatImages,
+} from "./components/ChatImages";
 // Coordinates chat, clarification, cancellation and immutable review while preserving the ongoing product session.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, submitInstruction } from "../../lib/api";
@@ -19,9 +24,10 @@ export function SessionView({
 }: {
   id: string;
   initialError?: string;
-  initialInstruction?: string;
+  initialInstruction?: { text: string; images: string[] };
   updated: () => void;
 }) {
+  const draft = useChatImages();
   const data = useSession(id),
     { session, runs, events, questions, publications, live, refresh } = data;
   const [instruction, setInstruction] = useState(""),
@@ -44,7 +50,10 @@ export function SessionView({
     if (initialError) setError(initialError);
   }, [initialError]);
   useEffect(() => {
-    if (initialInstruction) setInstruction(initialInstruction);
+    if (initialInstruction) {
+      setInstruction(initialInstruction.text);
+      draft.replace(initialInstruction.images);
+    }
   }, [initialInstruction]);
   useLayoutEffect(() => {
     const node = timeline.current;
@@ -76,10 +85,18 @@ export function SessionView({
     }
   }
   async function submit() {
-    if (!instruction.trim() || live || question) return;
+    if (
+      busy ||
+      draft.reading ||
+      (!instruction.trim() && !draft.images.length) ||
+      live ||
+      question
+    )
+      return;
     const value = instruction.trim();
     await perform(async () => {
-      await submitInstruction(id, value);
+      await submitInstruction(id, value, draft.images);
+      draft.replace([]);
       setInstruction("");
       pinned.current = true;
     });
@@ -286,7 +303,9 @@ export function SessionView({
               void submit();
             }}
           >
+            <ImagePreviews draft={draft} disabled={busy} />
             <textarea
+              onPaste={draft.onPaste}
               aria-label="Message Zuse"
               placeholder={
                 question
@@ -314,6 +333,12 @@ export function SessionView({
               }}
             />
             <div className="composer-footer">
+              <AttachButton
+                draft={draft}
+                disabled={
+                  busy || !!live || !!question || session.status !== "ready"
+                }
+              />
               <span className="muted small model-label">
                 {session.model_config.model}
               </span>
@@ -340,7 +365,10 @@ export function SessionView({
                   className="send-button"
                   aria-label="Send message"
                   disabled={
-                    busy || !instruction.trim() || session.status !== "ready"
+                    busy ||
+                    draft.reading ||
+                    (!instruction.trim() && !draft.images.length) ||
+                    session.status !== "ready"
                   }
                 >
                   <Icon name="arrow" />

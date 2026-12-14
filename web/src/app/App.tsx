@@ -30,7 +30,10 @@ export function App() {
     [sidebarPresent, setSidebarPresent] = useState(false);
   const [error, setError] = useState(""),
     [initialError, setInitialError] = useState(""),
-    [initialInstruction, setInitialInstruction] = useState(""),
+    [initialInstruction, setInitialInstruction] = useState<{
+      text: string;
+      images: string[];
+    }>(),
     [version, setVersion] = useState(0);
   const [manage, setManage] = useState<SessionManagement>();
   const refresh = useCallback(() => setVersion((v) => v + 1), []);
@@ -38,7 +41,7 @@ export function App() {
     const pop = () => {
       setSelected(currentSession());
       setInitialError("");
-      setInitialInstruction("");
+      setInitialInstruction(undefined);
     };
     window.addEventListener("popstate", pop);
     return () => window.removeEventListener("popstate", pop);
@@ -86,16 +89,21 @@ export function App() {
     setSelected(id);
     setSidebar(false);
     setInitialError("");
-    setInitialInstruction("");
+    setInitialInstruction(undefined);
   }
-  async function created(session: Session, instruction: string) {
+  async function created(
+    session: Session,
+    instruction: string,
+    images: string[],
+  ) {
     setSessions((old) => [session, ...old]);
     navigate(session.id);
-    if (instruction) {
+    if (instruction || images.length) {
       try {
-        await submitInstruction(session.id, instruction);
+        await submitInstruction(session.id, instruction, images);
       } catch (e) {
-        setInitialInstruction(instruction);
+        if (currentSession() !== session.id) return;
+        setInitialInstruction({ text: instruction, images });
         setInitialError(
           `Workspace created. Could not confirm the task started. ${(e as Error).message} Your instruction is kept below for retry.`,
         );
@@ -145,12 +153,7 @@ export function App() {
             updated={refresh}
           />
         ) : (
-          <NewSession
-            user={user}
-            created={(session, instruction) => {
-              void created(session, instruction);
-            }}
-          />
+          <NewSession user={user} created={created} />
         )}
       </div>
       {showUsage && (

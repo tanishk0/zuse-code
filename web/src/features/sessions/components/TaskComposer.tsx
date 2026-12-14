@@ -1,3 +1,4 @@
+import { AttachButton, ImagePreviews } from "./ChatImages";
 import { Icon } from "../../../components/Icon";
 import { StableLabel } from "../../../components/StableLabel";
 import type { NewSessionForm } from "../hooks/useNewSession";
@@ -10,6 +11,7 @@ export function TaskComposer({
   development: boolean;
 }) {
   const {
+    draft,
     instruction,
     setInstruction,
     busy,
@@ -21,7 +23,9 @@ export function TaskComposer({
   } = form;
   return (
     <div className="composer home-composer">
+      <ImagePreviews draft={draft} disabled={busy} />
       <textarea
+        onPaste={draft.onPaste}
         aria-label="Task instruction"
         placeholder="Describe what you want to do…"
         rows={4}
@@ -31,6 +35,7 @@ export function TaskComposer({
         disabled={busy}
       />
       <div className="task-footer">
+        <AttachButton draft={draft} disabled={busy} />
         <label className="model-control">
           <span className="sr-only">Model</span>
           <Icon name="sparkles" size={15} />
@@ -52,7 +57,12 @@ export function TaskComposer({
           className="primary start-task"
           aria-label={busy ? "Preparing workspace…" : "Start session"}
           aria-busy={busy}
-          disabled={busy || !model || (development ? !workspace : !branch)}
+          disabled={
+            busy ||
+            draft.reading ||
+            !model ||
+            (development ? !workspace : !branch)
+          }
           type="submit"
         >
           <StableLabel idle="Start" busy="Starting…" loading={busy} />

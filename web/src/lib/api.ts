@@ -53,15 +53,16 @@ export async function api<T>(
   return result.status === 204 ? (undefined as T) : result.json();
 }
 // Keep one unconfirmed submission per tab and session without saving prompt text.
-export async function submitInstruction(session: string, instruction: string) {
+export async function submitInstruction(session: string, instruction: string, images: string[] = []) {
+  if (!instruction && images.length) instruction = "Describe the attached images.";
   const key = `zuse.pending.${session}`;
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(instruction));
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(images.length ? JSON.stringify([instruction, images]) : instruction));
   const fingerprint = new Uint8Array(hash).join(".");
   const [previous, id] = (sessionStorage.getItem(key) ?? "").split(":");
   const requestId = previous === fingerprint && id ? id : crypto.randomUUID();
   const pending = `${fingerprint}:${requestId}`;
   sessionStorage.setItem(key, pending);
-  await api(`/sessions/${session}/runs`, "POST", { instruction, requestId });
+  await api(`/sessions/${session}/runs`, "POST", { instruction, requestId, ...(images.length && { images }) });
   if (sessionStorage.getItem(key) === pending) sessionStorage.removeItem(key);
 }
 

@@ -9,7 +9,7 @@ export function NewSession({
   created,
 }: {
   user: User;
-  created: (session: Session, instruction: string) => void;
+  created: (session: Session, instruction: string, images: string[]) => void;
 }) {
   const form = useNewSession(user, created);
   return (

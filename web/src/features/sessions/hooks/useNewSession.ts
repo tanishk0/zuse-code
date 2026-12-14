@@ -1,3 +1,4 @@
+import { useChatImages } from "../components/ChatImages";
 import { useEffect, useRef, useState } from "react";
 import { allPages, api } from "../../../lib/api";
 import type { Installation, Repo, Session, User } from "../../../types";
@@ -15,8 +16,9 @@ function repositoryName(raw: string) {
 
 export function useNewSession(
   user: User,
-  created: (session: Session, instruction: string) => void,
+  created: (session: Session, instruction: string, images: string[]) => void,
 ) {
+  const draft = useChatImages();
   const [models, setModels] = useState<{ id: string; name: string }[]>([]),
     [model, setModel] = useState("");
   const [installations, setInstallations] = useState<Installation[]>([]),
@@ -166,6 +168,7 @@ export function useNewSession(
   }
   async function submit(event: React.SubmitEvent) {
     event.preventDefault();
+    if (busy || draft.reading) return;
     setBusy(true);
     setError("");
     try {
@@ -188,7 +191,7 @@ export function useNewSession(
               },
             }),
       });
-      created(session, instruction.trim());
+      created(session, instruction.trim(), draft.images);
     } catch (e) {
       setError((e as Error).message);
       setBusy(false);
@@ -213,6 +216,7 @@ export function useNewSession(
     workspaces,
     workspace,
     setWorkspace,
+    draft,
     instruction,
     setInstruction,
     error,
