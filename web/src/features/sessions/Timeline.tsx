@@ -74,6 +74,13 @@ export function Timeline({
           <section className="turn" key={run.id} aria-label="Conversation turn">
             <div className="message user-message">
               <span className="speaker">You</span>
+              {!!run.image_count && (
+                <span className="muted small">
+                  {" "}
+                  · {run.image_count}{" "}
+                  {run.image_count === 1 ? "image" : "images"}
+                </span>
+              )}
               <p>{run.answer ?? answered?.answer ?? run.instruction}</p>
             </div>
             <div className="message agent-message">

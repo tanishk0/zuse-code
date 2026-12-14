@@ -26,6 +26,7 @@ export interface Run {
   id: string;
   question?: string;
   answer?: string;
+  image_count?: number;
   instruction: string;
   status: string;
   error?: string;
