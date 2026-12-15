@@ -36,6 +36,7 @@ export class ReviewService {
         if (!slot.rowCount) throw new HttpError(408, "Review reservation expired while loading checkpoints; request a new review.");
       });
       const result = await buildReview(archive, saved.archive, row.repository?.baseSha);
+      const shells = new Map<number, string>();
       const commands = new Map<string, string>(), evidence: ReviewArtifact["verification"]["commands"] = [];
       let agentReport = "";
       const messages = SessionManager.inMemory(store.directory, undefined, parseSessionEntries(saved.history)).buildSessionContext().messages;
@@ -44,10 +45,19 @@ export class ReviewService {
           const text = message.content.filter((part: any) => part.type === "text").map((part: any) => part.text).join("\n").trim();
           if (text) agentReport = text.slice(0, 4000);
         }
-        if (message.role === "assistant" && Array.isArray(message.content)) for (const part of message.content)
-          if (part.type === "toolCall" && part.name === "bash" && typeof part.arguments?.command === "string") commands.set(part.id, part.arguments.command);
-        if (message.role === "toolResult" && commands.has(message.toolCallId)) evidence.push({ command: commands.get(message.toolCallId)!.slice(0, 4000),
-          toolError: message.isError === true, output: (Array.isArray(message.content) ? message.content.filter((part: any) => part.type === "text").map((part: any) => part.text).join("\n") : "").slice(0, 2000) });
+        if (message.role === "assistant" && Array.isArray(message.content)) for (const part of message.content) {
+          if (part.type !== "toolCall") continue;
+          const command = part.name === "bash" ? part.arguments?.command : part.name === "exec_command" ? part.arguments?.cmd
+            : part.name === "write_stdin" ? shells.get(part.arguments?.session_id) : undefined;
+          if (typeof command === "string") commands.set(part.id, command);
+        }
+        if (message.role === "toolResult" && commands.has(message.toolCallId)) {
+          const command = commands.get(message.toolCallId)!;
+          // A yield is not proof that a check finished.
+          if (message.details?.session_id) { shells.set(message.details.session_id, command); continue; }
+          evidence.push({ command: command.slice(0, 4000), toolError: message.isError === true || Boolean(message.details?.exit_code),
+            output: (Array.isArray(message.content) ? message.content.filter((part: any) => part.type === "text").map((part: any) => part.text).join("\n") : "").slice(0, 2000) });
+        }
       }
       const artifact: ReviewArtifact = { ...result, summary: `${result.files.length} changed files: ${result.files.filter((file) => file.status === "A").length} added, ${result.files.filter((file) => file.status === "D").length} deleted, ${result.files.filter((file) => file.status.startsWith("R")).length} renamed; ${result.files.filter((file) => file.binary).length} binary changes.`,
         ...(agentReport ? { agentReport } : {}),
