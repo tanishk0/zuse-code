@@ -14,6 +14,7 @@ import { Repository } from "../../src/db/repository.js";
 import { ObjectStorage } from "../../src/storage/s3.js";
 import { SessionService } from "../../src/api/service.js";
 import { createApp } from "../../src/api/app.js";
+import { sweepSandboxes } from "../../src/sandbox/cache.js";
 import { AgentWorker } from "../../src/jobs/worker.js";
 import { jobSettings } from "../../src/jobs/config.js";
 import { RunQueue } from "../../src/jobs/queue.js";
@@ -25,10 +26,10 @@ import { webSettings } from "../../src/web/config.js";
 import { SafeHttp } from "../../src/web/http.js";
 import { admitWeb } from "../../src/web/admission.js";
 
-function reply(response: ServerResponse, tools: Array<{ name: string; args: object }> = [], text = "Complete.") {
+function reply(response: ServerResponse, tools: Array<{ name: string; args: object }> = [], text = "Complete.", finish = "stop") {
   response.writeHead(200, { "content-type": "text/event-stream" });
   response.end(`data: ${JSON.stringify({ id: "tools-response", model: "test", choices: [{ index: 0, delta: { role: "assistant",
-    ...(tools.length ? { tool_calls: tools.map((tool, index) => ({ index, id: `tool-${randomUUID()}`, type: "function", function: { name: tool.name, arguments: JSON.stringify(tool.args) } })) } : { content: text }) }, finish_reason: tools.length ? "tool_calls" : "stop" }],
+    ...(tools.length ? { tool_calls: tools.map((tool, index) => ({ index, id: `tool-${randomUUID()}`, type: "function", function: { name: tool.name, arguments: JSON.stringify(tool.args) } })) } : { content: text }) }, finish_reason: tools.length ? "tool_calls" : finish }],
     usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } })}\n\ndata: [DONE]\n\n`);
 }
 async function harness(web?: WebService) {
@@ -63,6 +64,8 @@ async function harness(web?: WebService) {
     },
     async close() {
       await app.close(); for (const worker of workers) await worker.close();
+      await pool.query("UPDATE sandbox_cache SET idle_since=now()-interval '8 days'");
+      await sweepSandboxes(pool, settings.executionHost);
       const queue = new RunQueue(repository, settings); await queue.queue.obliterate({ force: true }); await queue.close();
       for (const session of sessions) { const runs = await pool.query("SELECT lease_token FROM runs WHERE session_id=$1 AND lease_token IS NOT NULL", [session]);
         for (const run of runs.rows) await DockerSandbox.removeSessionContainer(session, run.lease_token);
@@ -74,6 +77,57 @@ async function harness(web?: WebService) {
     },
   };
 }
+
+test("pre-edit rollback includes earlier shell changes and a warm read needs no workspace download", { timeout: 100000 }, async () => {
+  const h = await harness();
+  try {
+    const id = await h.session();
+    await h.worker();
+    const run = async (instruction: string) => {
+      const row = await h.settled(await h.service.start(h.owner, id, instruction));
+      assert.equal(row.status, "completed", row.error);
+    };
+    h.responses.push(
+      res => reply(res, [{ name: "write", args: { path: "note", content: "first" } }]),
+      res => reply(res, [{ name: "exec_command", args: { cmd: "echo earlier > proof" } }]),
+      res => reply(res, [{ name: "edit", args: { path: "note", edits: [{ oldText: "first", newText: "second" }] } }]),
+      res => reply(res));
+    await run("Make two changes.");
+    const versions = (await h.repository.pool.query("SELECT * FROM checkpoints WHERE session_id=$1 ORDER BY created_at", [id])).rows;
+    assert.deepEqual(versions.map(row => row.reason), ["initial workspace import", "before write", "before edit", "run completed"]);
+    assert.equal(versions[1].workspace_key, null);
+    const download = h.objects.download.bind(h.objects);
+    let downloads = 0;
+    h.objects.download = (...args) => { downloads++; return download(...args); };
+    h.responses.push(res => reply(res, [{ name: "read", args: { path: "note" } }]), res => reply(res));
+    await run("Read note.");
+    assert.equal(downloads, 0);
+    assert.match(JSON.stringify(h.requests.at(-1).messages.at(-1)), /second/);
+    const latest = (await h.repository.session(id, h.owner)).checkpoint_id;
+    await h.service.restore(h.owner, id, versions[2].id, latest);
+    assert.ok(downloads > 0);
+    assert.equal(await h.inspect(id, "cat note proof"), "firstearlier\n");
+    h.responses.push(res => reply(res, [{ name: "read", args: { path: "note" } }]), res => reply(res));
+    await run("Check the restored file.");
+    assert.match(JSON.stringify(h.requests.at(-1).messages.at(-1)), /first/);
+  } finally { await h.close(); }
+});
+
+test("a model output limit saves pending changes before the next instruction", { timeout: 60000 }, async () => {
+  const h = await harness();
+  try {
+    const id = await h.session();
+    await h.worker();
+    h.responses.push(res => reply(res, [{ name: "write", args: { path: "note", content: "saved before limit" } }]),
+      res => reply(res, [], "Partial answer", "length"));
+    const failed = await h.settled(await h.service.start(h.owner, id, "Write a note."));
+    assert.equal(failed.status, "failed");
+    assert.match(failed.error, /output limit/i);
+    h.responses.push(res => reply(res, [{ name: "read", args: { path: "note" } }]), res => reply(res));
+    assert.equal((await h.settled(await h.service.start(h.owner, id, "Continue."))).status, "completed");
+    assert.match(JSON.stringify(h.requests.at(-1).messages.at(-1)), /saved before limit/);
+  } finally { await h.close(); }
+});
 
 test("delegate runs five independent readers concurrently, isolates failure and enforces the run cap", { timeout: 90000 }, async t => {
   const h = await harness();
@@ -165,9 +219,9 @@ test("askUser checkpoints, skips subsequent tools and continues exactly once aft
   try {
     const session = await h.session();
     h.responses.push((res) => reply(res, [
-      { name: "bash", args: { command: "printf 'once\\n' >> counter.txt" } },
+      { name: "exec_command", args: { cmd: "printf 'once\\n' >> counter.txt" } },
       { name: "askUser", args: { question: "Which color should I use?", options: ["Blue", "Green"] } },
-      { name: "bash", args: { command: "printf BAD > after-question.txt" } },
+      { name: "exec_command", args: { cmd: "printf BAD > after-question.txt" } },
     ]));
     const run = await h.service.start(h.owner, session, "Save progress and ask me which color to use.");
     const worker = await h.worker();
@@ -190,7 +244,7 @@ test("askUser checkpoints, skips subsequent tools and continues exactly once aft
     assert.equal((await h.repository.run(run, h.owner)).status, "continued");
     assert.equal((await h.repository.run(continuation, h.owner)).continuation_of, run);
     assert.equal((await h.app.inject({ method: "POST", url: `/questions/${question}/answer`, headers: h.headers, payload: { answer: "Green" } })).statusCode, 409);
-    h.responses.push((res) => reply(res, [{ name: "bash", args: { command: "cat counter.txt; test ! -e after-question.txt; printf blue > answer.txt" } }]), (res) => reply(res, [], "Used blue."));
+    h.responses.push((res) => reply(res, [{ name: "exec_command", args: { cmd: "cat counter.txt; test ! -e after-question.txt; printf blue > answer.txt" } }]), (res) => reply(res, [], "Used blue."));
     await h.worker(); const completed = await h.settled(continuation); assert.equal(completed.status, "completed", completed.error);
     assert.match(JSON.stringify(h.requests[1].messages), /Which color should I use/); assert.match(JSON.stringify(h.requests[1].messages), /Blue/);
     assert.equal(await h.inspect(session, "cat counter.txt; cat answer.txt; test ! -e after-question.txt"), "once\nblue");
@@ -225,6 +279,22 @@ test("a worker sends a real preview screenshot once and keeps image bytes out of
     const store = await PostgresSessionStore.open(h.repository, h.objects, session, h.owner);
     try { assert.doesNotMatch((await store.committed()).history, /"mimeType":"image\/jpeg"/); }
     finally { await store.close(); }
+  } finally { await h.close(); }
+});
+
+test("approved HTTPS assets reach the offline workspace without changing existing files", { timeout: 90000 }, async () => {
+  const settings = webSettings({ ZUSE_ASSET_HOSTS: "cdn.example" });
+  const h = await harness(new WebService(settings, new SafeHttp([], async () => [{ address: "8.8.8.8", family: 4 }],
+    async () => ({ status: 200, headers: {}, bytes: Buffer.from([0, 255, 42]), body: "" }))));
+  try {
+    const session = await h.session();
+    for (const file of ["asset.bin", "README.md"]) h.responses.push(res =>
+      reply(res, [{ name: "downloadAsset", args: { url: "https://cdn.example/file", file } }]));
+    h.responses.push(res => reply(res));
+    await h.worker();
+    const run = await h.settled(await h.service.start(h.owner, session, "Get the asset."));
+    assert.equal(run.status, "completed", run.error);
+    assert.equal((await h.inspect(session, "base64 asset.bin; cat README.md")).trim(), "AP8q\nfixture");
   } finally { await h.close(); }
 });
 
@@ -274,7 +344,10 @@ test("a failed question checkpoint never publishes an answerable question or adv
     ]));
     const run = await h.service.start(h.owner, session, "Write and ask."); await h.worker();
     const failed = await h.settled(run); assert.equal(failed.status, "failed");
-    assert.equal((await h.repository.session(session, h.owner)).checkpoint_id, initial);
+    const saved = (await h.repository.pool.query("SELECT * FROM checkpoints WHERE id=$1", [(await h.repository.session(session, h.owner)).checkpoint_id])).rows[0];
+    assert.equal(saved.reason, "before write");
+    assert.equal(saved.parent_id, initial);
+    assert.equal(saved.workspace_key, null);
     assert.equal((await h.repository.pool.query("SELECT count(*) FROM events WHERE run_id=$1 AND type='user.question'", [run])).rows[0].count, "0");
     assert.equal((await h.service.questions(h.owner, session)).filter((question) => question.status === "pending").length, 0);
     assert.equal((await dockerCommand(["ps", "-q", "--filter", `label=zuse.session=${session}`])).trim(), "");
