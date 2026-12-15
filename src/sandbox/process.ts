@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 
 export interface DockerCommandOptions {
-  input?: string;
+  input?: string | Buffer;
   signal?: AbortSignal;
   /** Zero disables the timer for active tool execution; lifecycle calls remain bounded by default. */
   timeoutMs?: number;
