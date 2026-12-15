@@ -6,11 +6,14 @@ import { createMinimalAgent, inspectionTools } from "../agent.js";
 import { delegateTool, type Delegation } from "../tools/delegate.js";
 import type { AgentConfig } from "../config.js";
 import { redact, type AgentEvent, type RunStatus } from "../events.js";
+import type { SandboxCache } from "../sandbox/cache.js";
+import { dockerCommand } from "../sandbox/process.js";
 import { DockerSandbox } from "../sandbox/docker.js";
 import type { HistoryEntry, SessionPersistence } from "./store.js";
 
 export interface SessionOptions {
   store: SessionPersistence;
+  cache?: SandboxCache;
   executionToken?: string; beforeTool?: () => Promise<void>;
   modelStream?: StreamFunction;
   delegation?: Delegation;
@@ -20,7 +23,7 @@ export class SavedSession {
   private sandbox?: DockerSandbox;
   private agent?: Awaited<ReturnType<typeof createMinimalAgent>>;
   private manager?: SessionManager;
-  private initial?: Awaited<ReturnType<SessionPersistence["committed"]>>;
+  private initial?: Awaited<ReturnType<SessionPersistence["resume"]>>;
   private active = false;
   private closed = false;
   private closing = false;
@@ -32,6 +35,14 @@ export class SavedSession {
   private constructor(readonly store: SessionPersistence, private readonly config: AgentConfig, private options: SessionOptions) {}
   get id() { return this.store.state.id; }
   get containerName() { return this.sandbox?.name; }
+  async saveAsset(file: string, bytes: Buffer) {
+    if (!this.sandbox || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(file)) throw new Error("Use a plain filename.");
+    await this.options.beforeTool?.();
+    await this.checkpoint("before downloadAsset");
+    this.workspaceDirty = true;
+    await dockerCommand(["exec", "-i", this.sandbox.name, "node", "-e",
+      "const fs=require('fs'); fs.writeFileSync(process.argv[1],fs.readFileSync(0),{flag:'wx'})", "/workspace/" + file], { input: bytes });
+  }
   private pendingEntries() {
     const manager = this.manager!;
     const entries: HistoryEntry[] = [];
@@ -67,7 +78,7 @@ export class SavedSession {
     // Files/history belong to the session; endpoint, model and credentials belong to this run.
     const session = new SavedSession(store, { ...config }, options);
     try {
-      session.initial = await store.committed();
+      session.initial = await store.resume();
       await DockerSandbox.removeSessionContainer(id, options.executionToken);
       if (store.state.lastRun?.status === "running") {
         store.state.lastRun.status = "failed";
@@ -87,20 +98,26 @@ export class SavedSession {
       await this.sandbox!.dispose(); this.sandbox = undefined;
     }
     this.store.assertOwned();
-    const saved = this.initial ?? await this.store.committed();
+    const saved = this.initial ?? await this.store.resume();
     this.initial = undefined;
+    this.sandbox = this.options.cache ? await this.options.cache.take(saved.checkpoint.id, saved.archive)
+      : await DockerSandbox.create(undefined, { sessionId: this.id, archive: await saved.archive(), executionToken: this.options.executionToken });
     this.workspaceDirty = false;
-    this.sandbox = await DockerSandbox.create(undefined, { sessionId: this.id, archive: saved.archive, executionToken: this.options.executionToken });
     try {
+      if (this.options.cache) await this.sandbox.trackDependencies();
       this.manager = SessionManager.inMemory(this.store.directory, undefined,
         parseSessionEntries(saved.history));
       this.savedLeaf = this.checkpointLeaf = this.manager.getLeafId();
       if (this.store.state.recovery) {
         this.manager.appendCustomMessageEntry("recovery", this.store.state.recovery, true);
       }
-      this.manager.appendCustomMessageEntry("resume", `Workspace and conversation restored together from checkpoint ${saved.checkpoint.createdAt}. Completed actions in this history are already reflected in these files. Follow the user's current instruction and continue unfinished work; inspect current state before retrying an interrupted action. Do not restart the original task or repeat successful edits. An interrupted transcript may contain actions after this checkpoint that were not committed. The installDependencies tool is now available for public npm packages even if older turns reported installation blocked. Dependencies and .next build caches are not restored; provision dependencies from the lockfile before running builds/tests.`, false);
+      this.manager.appendCustomMessageEntry("resume", `Files and context restored together from ${saved.checkpoint.createdAt}. Completed actions in this history are already reflected in these files. Verify interrupted work before retrying. Open shell session IDs: ${this.sandbox.shellIds.join(", ") || "none"}.`, false);
       const tools = this.sandbox.toolDefinitions().map((tool) => ({ ...tool, execute: async (...args: Parameters<typeof tool.execute>) => {
         await this.options.beforeTool?.();
+        if (["write", "edit", "installDependencies"].includes(tool.name)) {
+          await this.checkpoint("before " + tool.name);
+          args[2]?.throwIfAborted();
+        }
         // Even a failed command may leave partial edits. A live preview can write too.
         if (!inspectionTools.includes(tool.name)) this.workspaceDirty = true;
         return tool.execute(...args);
@@ -111,7 +128,6 @@ export class SavedSession {
         { tools, toolWorkspace: "/workspace" }, {
           manager: this.manager,
           onHistory: () => this.saveRunHistory(),
-          onTurnEnd: async () => { if (this.workspaceDirty) await this.checkpoint("completed agent turn"); },
         }, this.options.modelStream, { tools: trusted, shouldPause: this.options.shouldPause });
     } catch (error) { await this.sandbox.dispose(); this.sandbox = undefined; throw error; }
   }
@@ -119,6 +135,8 @@ export class SavedSession {
     if (!this.sandbox) throw new Error("Cannot checkpoint without a sandbox.");
     try {
       const leaf = this.manager!.getLeafId();
+      // A server or interactive command may have written since the previous save.
+      if (this.sandbox.hasServices) this.workspaceDirty = true;
       if (!this.workspaceDirty && leaf === this.checkpointLeaf) return;
       await this.store.commit(this.pendingEntries(), reason, path => this.sandbox!.checkpoint(path), this.workspaceDirty);
       this.workspaceDirty = false;
@@ -146,7 +164,10 @@ export class SavedSession {
           else onEvent(event);
         }, signal, images);
         if (runError) this.manager!.appendCustomMessageEntry("run_outcome", `The previous run ended with status ${status}: ${runError} The task may still be unfinished. Preserve completed work and address this blocker or change approach before retrying the same action.`, false);
-        try { await this.checkpoint(`run ${status}`); }
+        try {
+          if (this.options.cache && status === "completed") await this.sandbox!.freeze();
+          await this.checkpoint(`run ${status}`);
+        }
         catch {
           status = "failed";
           runError = "Checkpoint failed; later edits are not committed.";
@@ -170,7 +191,7 @@ export class SavedSession {
       } finally { this.active = false; }
     });
   }
-  close() {
+  close(park = false) {
     if (this.active) return Promise.reject(new Error("Stop the active run before closing the session."));
     this.closing = true;
     return this.exclusive(async () => {
@@ -181,7 +202,11 @@ export class SavedSession {
       this.closed = true;
       this.agent?.dispose(); this.agent = undefined;
       try {
-        if (!saveError) { await this.sandbox?.dispose(); this.sandbox = undefined; }
+        if (!saveError && park && this.options.cache && this.sandbox) {
+          await this.options.beforeTool?.();
+          await this.options.cache.park(this.sandbox, this.store.state.checkpoint!.id);
+        } else if (!saveError) await this.sandbox?.dispose();
+        if (!saveError) this.sandbox = undefined;
       } finally { await this.store.close(); }
       if (saveError) throw new Error(`Checkpoint failed; container ${this.sandbox?.name} was retained for inspection. Last committed checkpoint is unchanged. ${saveError instanceof Error ? saveError.message : ""}`);
     });
