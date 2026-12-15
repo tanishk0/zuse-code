@@ -1,6 +1,7 @@
 import { randomInt } from "node:crypto";
 import { Type } from "typebox";
-import { startHelper } from "./helper.js";
+import { startHelper } from "./helper.ts";
+import type { DownloadChunk } from "../web/http.js";
 
 const yield_time_ms = Type.Optional(Type.Integer({ minimum: 0, maximum: 60000 }));
 export const shellTools = [
@@ -14,10 +15,15 @@ export const shellTools = [
 
 export type ShellArgs = { cmd: string; tty?: boolean; yield_time_ms?: number } |
   { session_id: number; chars: string; yield_time_ms?: number };
-interface Chunk { output: string; exit_code: number | null; truncated: boolean }
+interface Chunk { output: string; exit_code: number | null; truncated: boolean; path?: string }
+export interface ShellGateway {
+  hosts: string[];
+  get(path: string, signal: AbortSignal | undefined, send: DownloadChunk): Promise<{ status: number; type?: string; data: string }>;
+}
 
 export class ShellSessions {
-  private sessions = new Map<number, Awaited<ReturnType<typeof startHelper>>>();
+  constructor(private readonly start: typeof startHelper = startHelper) {}
+  private sessions = new Map<number, Awaited<ReturnType<typeof startHelper>> & { path?: string }>();
   get pids() { return [...this.sessions.values()].map(job => job.id); }
   get ids() { return [...this.sessions.keys()]; }
 
@@ -26,7 +32,7 @@ export class ShellSessions {
     this.sessions.delete(id);
   }
 
-  async run(container: string, args: ShellArgs, progress: (text: string) => void) {
+  async run(container: string, args: ShellArgs, progress: (text: string) => void, gateway?: ShellGateway, signal?: AbortSignal) {
     const wait = args.yield_time_ms ?? ("cmd" in args ? 10000 : 1000);
     if (!Number.isInteger(wait) || wait < 0 || wait > 60000) throw new Error("Invalid yield_time_ms.");
     let id: number;
@@ -35,7 +41,7 @@ export class ShellSessions {
       if (!args.cmd.trim() || args.cmd.length > 32000) throw new Error("Invalid command.");
       if (this.sessions.size >= 3) throw new Error("Poll or stop an open session first: " + this.ids.join(", "));
       do { id = randomInt(1, 2 ** 31); } while (this.sessions.has(id));
-      this.sessions.set(id, await startHelper(container, { cmd: args.cmd, tty: args.tty }));
+      this.sessions.set(id, await this.start(container, { cmd: args.cmd, tty: args.tty, gateway: gateway?.hosts }));
     } else {
       id = args.session_id;
       chars = args.chars;
@@ -48,7 +54,26 @@ export class ShellSessions {
       else {
         const deadline = Date.now() + wait;
         do {
-          const chunk = await job.request<Chunk>({ chars, wait: Math.min(500, deadline - Date.now()) });
+          // Resolve only while polling, using this run's policy even for a reused shell.
+          let reply;
+          if (job.path !== undefined) {
+            reply = { status: 403, data: "" };
+            if (gateway) {
+              try {
+                reply = await gateway.get(job.path, signal, async (bytes, status, type) => {
+                  signal?.throwIfAborted();
+                  const ok = await job.request<boolean>({ part: { status, type, data: bytes.toString("base64") } });
+                  if (!ok) throw new Error("Package client disconnected.");
+                });
+              } catch (error) {
+                signal?.throwIfAborted();
+                if (error instanceof Error && /budget exhausted|byte limit|size limit/.test(error.message))
+                  output += "\nProxy: " + error.message + "\n";
+              }
+            }
+          }
+          const chunk = await job.request<Chunk>({ chars, reply, wait: Math.min(500, deadline - Date.now()) });
+          job.path = chunk.path;
           chars = "";
           output += chunk.output;
           truncated ||= chunk.truncated || output.length > 16000;

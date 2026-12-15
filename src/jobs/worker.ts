@@ -173,7 +173,7 @@ export class AgentWorker {
           stream: modelGateway(budgets, { ...selected, contextWindow, maxTokens }, id, token) },
         modelStream: modelGateway(budgets, selected, id, token,
           text => append({ type: "model.retry", text })),
-        trustedTools: trusted.tools, shouldPause: trusted.shouldPause,
+        trustedTools: trusted.tools, shouldPause: trusted.shouldPause, gateway: trusted.gateway,
       });
       await DockerSandbox.removeSessionContainer(row.session_id); // Clean a legacy, unleased workspace only under its session lock.
       const images = row.image_count ? (await store.client.query("SELECT images FROM run_outbox WHERE run_id=$1", [id])).rows[0]?.images : undefined;

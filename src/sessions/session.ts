@@ -9,9 +9,11 @@ import { redact, type AgentEvent, type RunStatus } from "../events.js";
 import type { SandboxCache } from "../sandbox/cache.js";
 import { dockerCommand } from "../sandbox/process.js";
 import { DockerSandbox } from "../sandbox/docker.js";
+import type { ShellGateway } from "../sandbox/shell.js";
 import type { HistoryEntry, SessionPersistence } from "./store.js";
 
 export interface SessionOptions {
+  gateway?: ShellGateway;
   store: SessionPersistence;
   cache?: SandboxCache;
   executionToken?: string; beforeTool?: () => Promise<void>;
@@ -112,7 +114,7 @@ export class SavedSession {
         this.manager.appendCustomMessageEntry("recovery", this.store.state.recovery, true);
       }
       this.manager.appendCustomMessageEntry("resume", `Files and context restored together from ${saved.checkpoint.createdAt}. Completed actions in this history are already reflected in these files. Verify interrupted work before retrying. Open shell session IDs: ${this.sandbox.shellIds.join(", ") || "none"}.`, false);
-      const tools = this.sandbox.toolDefinitions().map((tool) => ({ ...tool, execute: async (...args: Parameters<typeof tool.execute>) => {
+      const tools = this.sandbox.toolDefinitions(this.options.gateway).map((tool) => ({ ...tool, execute: async (...args: Parameters<typeof tool.execute>) => {
         await this.options.beforeTool?.();
         if (["write", "edit", "installDependencies"].includes(tool.name)) {
           await this.checkpoint("before " + tool.name);

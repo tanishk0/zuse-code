@@ -1,10 +1,16 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+
+export type ShellCommand = { cmd: string; tty?: boolean; gateway?: string[] };
 
 // Both long-lived helpers speak bounded JSON lines. The first line identifies
 // their root PID so ordinary shell cleanup can preserve just these trees.
-export async function startHelper(container: string, command?: { cmd: string; tty?: boolean }) {
+export function startHelper(container: string, command?: ShellCommand) {
   const script = command === undefined ? "browser" : "shell";
   const child = spawn("docker", ["exec", "-i", container, "node", "/opt/zuse-tools/" + script + ".ts"], { windowsHide: true });
+  return connectHelper(child, command);
+}
+
+export async function connectHelper(child: ChildProcessWithoutNullStreams, command?: ShellCommand) {
   let diagnostic = "";
   child.stderr.on("data", chunk => { diagnostic = (diagnostic + chunk).slice(-1200); });
   child.on("error", error => { diagnostic = error.message; });
@@ -24,7 +30,7 @@ export async function startHelper(container: string, command?: { cmd: string; tt
   if (!Number.isSafeInteger(id) || id <= 1) throw new Error("Invalid helper PID.");
   return {
     id: id as number,
-    close: () => child.stdin.end(),
+    close: () => { child.stdin.end(); },
     async request<T>(payload: object): Promise<T> {
       child.stdin.write(JSON.stringify(payload) + "\n");
       return read();

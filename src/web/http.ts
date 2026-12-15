@@ -8,7 +8,8 @@ import ipaddr from "ipaddr.js";
 export interface Address { address: string; family: number }
 export interface WebResponse { status: number; headers: Record<string, string | undefined>; body: string; bytes?: Buffer }
 export type ResolveHost = (host: string) => Promise<Address[]>;
-export type Connect = (url: URL, address: Address, signal: AbortSignal, maxBytes: number) => Promise<WebResponse>;
+export type DownloadChunk = (bytes: Buffer, status: number, type?: string) => Promise<void>;
+export type Connect = (url: URL, address: Address, signal: AbortSignal, maxBytes: number, send?: DownloadChunk) => Promise<WebResponse>;
 const resolveHost: ResolveHost = (host) => lookup(host, { all: true, verbatim: true });
 export function publicAddress(value: string) {
   if (!ipaddr.isValid(value) || value.includes("%")) return false;
@@ -25,13 +26,12 @@ export function publicUrl(value: string, blockedHosts: readonly string[] = []) {
     throw new Error("Web access permits only public HTTP(S) URLs on standard ports; private and infrastructure destinations are blocked.");
   url.hash = ""; return url;
 }
-export const connectPinned: Connect = (url, address, signal, maxBytes) => new Promise((accept, reject) => {
-  let limitFailure: Error | undefined;
+export const connectPinned: Connect = (url, address, signal, maxBytes, send) => new Promise((accept, reject) => {
   const request = (url.protocol === "https:" ? httpsRequest : httpRequest)(url, {
     agent: false, family: address.family, signal, maxHeaderSize: 16384,
     lookup: (_host, _options, callback) => callback(null, address.address, address.family),
     headers: { "user-agent": "zuse-code-web/1", accept: "text/html,application/xhtml+xml,text/plain,application/json;q=0.8", "accept-encoding": "identity" },
-  }, (response) => {
+  }, async (response) => {
     const headers: Record<string, string | undefined> = {};
     for (const name of ["location", "content-type", "content-encoding"]) {
       const value = response.headers[name]; headers[name] = Array.isArray(value) ? value[0] : value;
@@ -41,19 +41,24 @@ export const connectPinned: Connect = (url, address, signal, maxBytes) => new Pr
     if (Number(response.headers["content-length"] ?? 0) > maxBytes || (headers["content-encoding"] && headers["content-encoding"] !== "identity")) {
       response.destroy(); reject(new Error("Web response exceeds the size limit or uses unsupported compression.")); return;
     }
-    const chunks: Buffer[] = []; let bytes = 0;
-    response.on("data", (chunk: Buffer) => {
-      bytes += chunk.length;
-      if (bytes > maxBytes) { limitFailure = new Error("Web response exceeds the byte limit."); response.destroy(limitFailure); return; }
-      chunks.push(chunk);
-    });
-    response.once("error", () => reject(new Error("Web response was interrupted or exceeded its limits.")));
-    response.once("end", () => {
+    const chunks: Buffer[] = [];
+    let total = 0, buffered = 0;
+    try {
+      for await (const chunk of response) {
+        total += chunk.length;
+        if (total > maxBytes) throw new Error("Web response exceeds the byte limit.");
+        chunks.push(chunk);
+        buffered += chunk.length;
+        if (send && buffered >= 512 * 1024) {
+          await send(Buffer.concat(chunks), status, headers["content-type"]);
+          buffered = chunks.length = 0;
+        }
+      }
       const bytes = Buffer.concat(chunks);
-      accept({ status, headers, body: bytes.toString("utf8"), bytes });
-    });
+      accept({ status, headers, body: send ? "" : bytes.toString("utf8"), bytes });
+    } catch (error) { response.destroy(); reject(error); }
   });
-  request.once("error", () => reject(limitFailure ?? new Error(signal.aborted ? "Web request was cancelled or timed out." : "Web connection failed.")));
+  request.once("error", () => reject(new Error(signal.aborted ? "Web request was cancelled or timed out." : "Web connection failed.")));
   request.end();
 });
 async function bounded<T>(action: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -65,7 +70,7 @@ async function bounded<T>(action: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 export class SafeHttp {
   constructor(readonly blockedHosts: readonly string[], private resolver: ResolveHost = resolveHost, private connect: Connect = connectPinned) {}
-  async get(value: string, signal: AbortSignal, maxBytes: number, allowedHosts?: readonly string[]) {
+  async get(value: string, signal: AbortSignal, maxBytes: number, allowedHosts?: readonly string[], send?: DownloadChunk) {
     let url = publicUrl(value, this.blockedHosts);
     // Also reject aliases pointing to known control-plane addresses, including publicly routed infrastructure.
     const blocked = new Set<string>();
@@ -82,7 +87,7 @@ export class SafeHttp {
       const host = url.hostname.replace(/^\[|\]$/g, ""), addresses = isIP(host) ? [{ address: host, family: isIP(host) }] : await bounded(this.resolver(host), signal);
       if (!addresses.length || addresses.some((item) => !publicAddress(item.address) || blocked.has(ipaddr.process(item.address).toString())))
         throw new Error("Web DNS resolved to a private, reserved or infrastructure address.");
-      const response = await this.connect(url, addresses[0]!, signal, maxBytes);
+      const response = await this.connect(url, addresses[0]!, signal, maxBytes, send);
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         if (!response.headers.location || redirect === 3) throw new Error("Web redirect limit exceeded or redirect location missing.");
         const next = publicUrl(new URL(response.headers.location, url).href, this.blockedHosts);

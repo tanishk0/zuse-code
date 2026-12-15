@@ -3,7 +3,8 @@ import { Type } from "typebox";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Repository } from "../db/repository.js";
 import { prepareQuestion, type UserQuestion } from "../interactions/questions.js";
-import { admitWeb } from "../web/admission.js";
+import { admitPackage, admitWeb } from "../web/admission.js";
+import type { DownloadChunk } from "../web/http.js";
 import { WebService } from "../web/service.js";
 
 export function trustedTools(repository: Repository, run: string, fence: string, web: WebService, saveAsset?: (file: string, bytes: Buffer) => Promise<void>) {
@@ -48,5 +49,18 @@ export function trustedTools(repository: Repository, run: string, fence: string,
       return result({ file, bytes: bytes.length });
     },
   });
-  return { tools: tools.filter(tool => tool.name !== "webSearch" || web.settings.searchKey), shouldPause: () => Boolean(pending) };
+  const gateway = web.settings.sandboxHosts.length ? {
+    hosts: web.settings.sandboxHosts,
+    async get(path: string, signal: AbortSignal | undefined, send: DownloadChunk) {
+      const charge = (bytes?: number) => admitPackage(repository.pool, run, fence, web.settings, bytes);
+      await charge();
+      const reply = await web.sandboxGet(path, signal, async (bytes, status, type) => {
+        await charge(bytes.length);
+        await send(bytes, status, type);
+      });
+      if (reply.data) await charge(Buffer.byteLength(reply.data, "base64"));
+      return reply;
+    },
+  } : undefined;
+  return { gateway, tools: tools.filter(tool => tool.name !== "webSearch" || web.settings.searchKey), shouldPause: () => Boolean(pending) };
 }

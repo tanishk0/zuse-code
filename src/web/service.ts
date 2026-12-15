@@ -1,11 +1,18 @@
 // Extracts bounded public page text and normalizes search results for the worker.
 import { convert } from "html-to-text";
-import { SafeHttp, publicUrl } from "./http.js";
+import { SafeHttp, publicUrl, type DownloadChunk } from "./http.js";
 import { webSettings, type WebSettings } from "./config.js";
 
 export class WebService {
   constructor(readonly settings: WebSettings = webSettings(), private http = new SafeHttp(settings.blockedHosts), private searchTransport: typeof fetch = fetch) {}
   private signal(signal?: AbortSignal) { return AbortSignal.any([AbortSignal.timeout(this.settings.timeoutMs), ...(signal ? [signal] : [])]); }
+  async sandboxGet(path: string, signal?: AbortSignal, send?: DownloadChunk) {
+    if (typeof path !== "string" || !/^[a-z0-9.-]+(?:[/?]|$)/i.test(path)) throw new Error("Invalid gateway path.");
+    const timeout = AbortSignal.timeout(120000);
+    const response = await this.http.get("https://" + path, signal ? AbortSignal.any([signal, timeout]) : timeout,
+      send ? this.settings.packageBytes : this.settings.maxBytes, this.settings.sandboxHosts, send);
+    return { status: response.status, type: response.headers["content-type"], data: response.bytes?.toString("base64") ?? "" };
+  }
   async asset(url: string, signal?: AbortSignal) {
     const response = await this.http.get(url, this.signal(signal), this.settings.maxBytes, this.settings.assetHosts);
     if (response.status !== 200 || !response.bytes) throw new Error("Asset download failed (HTTP " + response.status + ").");
