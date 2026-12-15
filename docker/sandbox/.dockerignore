@@ -5,6 +5,7 @@
 !package-lock.json
 !executor.ts
 !browser.ts
+!shell.ts
 !cleanup.ts
 !github-import.ts
 !review.ts

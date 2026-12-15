@@ -4,6 +4,7 @@ import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium } from "playwright-core";
 
+console.log(process.pid);
 const browser = await chromium.launch({ executablePath: "/usr/bin/chromium-headless-shell" });
 const page = await browser.newPage({ viewport: { width: 1024, height: 720 }, serviceWorkers: "block", acceptDownloads: false });
 page.setDefaultTimeout(5000);

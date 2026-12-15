@@ -1,17 +1,24 @@
-// Trusted control entrypoint. All tool processes run as UID 1000; keep only PID 1
-// and this cleanup process. Enumerate twice to catch children reparented mid-scan.
-import { readdir, readFile } from 'node:fs/promises';
-const signal = process.argv[2] === "pause" ? "SIGSTOP" : process.argv[2] === "resume" ? "SIGCONT" : "SIGKILL";
+// Keep only explicitly managed process trees while cleaning up short-lived commands.
+import { readdirSync, readFileSync } from "node:fs";
+const action = process.argv[2];
+const signal = action === "pause" ? "SIGSTOP" : action === "resume" ? "SIGCONT" : "SIGKILL";
+const main = Number(readFileSync("/proc/1/task/1/children", "utf8").split(" ")[0]);
+const keep = new Set(process.argv.slice(3).map(Number));
 for (let pass = 0; pass < 2; pass++) {
-  for (const name of await readdir('/proc')) {
+  const parents = new Map<number, number>();
+  for (const name of readdirSync("/proc")) {
     const pid = Number(name);
-    if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) continue;
+    if (!(pid > 1) || pid === main || pid === process.pid) continue;
     try {
-      const status = await readFile(`/proc/${pid}/status`, 'utf8');
-      if (/^Uid:\s+1000\s/m.test(status)) process.kill(pid, signal);
-    } catch (error) {
-      if (!(error instanceof Error) || !('code' in error) ||
-          !['ENOENT', 'ESRCH'].includes(String(error.code))) throw error;
-    }
+      const status = readFileSync(`/proc/${pid}/status`, "utf8");
+      parents.set(pid, Number(status.match(/^PPid:\s+(\d+)/m)?.[1]));
+    } catch (error: any) { if (!["ENOENT", "ESRCH"].includes(error.code)) throw error; }
+  }
+  for (const pid of parents.keys()) {
+    let root = pid;
+    while (parents.has(root) && !keep.has(root)) root = parents.get(root)!;
+    if (signal === "SIGKILL" && keep.has(root)) continue;
+    try { process.kill(pid, signal); }
+    catch (error: any) { if (error.code !== "ESRCH") throw error; }
   }
 }

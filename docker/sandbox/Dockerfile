@@ -12,7 +12,7 @@ RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 RUN npm install --prefix /opt --ignore-scripts --no-audit --no-fund playwright-core@1.65.2 && npm cache clean --force
 RUN apt-get update && apt-get install -y --no-install-recommends chromium-headless-shell fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
-COPY executor.ts cleanup.ts github-import.ts review.ts dependencies.ts browser.ts ./
+COPY executor.ts cleanup.ts github-import.ts review.ts dependencies.ts browser.ts shell.ts ./
 RUN mkdir -p /workspace/node_modules /workspace/.next && chown -R 1000:1000 /workspace
 
 ENV HOME=/tmp PI_OFFLINE=1
