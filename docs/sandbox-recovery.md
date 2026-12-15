@@ -61,14 +61,14 @@ Dependencies and `.next` caches use disposable volumes rather than source
 checkpoint space. They are excluded from saves/restores, including old checkpoints
 containing partial installs. Source files, package-lock.json and conversation
 remain durable. After restore, check the [session cache](../README.md#worker-sandbox-lifecycle) before using `installDependencies`.
-The image tag is `zuse-tools:pi-1.8.0-session2`. `npm start` builds it if absent.
-Coding containers have 2 CPUs, 3 GiB RAM and a 512 MiB source tmpfs. The downloader
-has 4 GiB RAM, a 2 GiB workspace and 1 GiB temporary cache; installs are bounded to
-ten minutes and streamed dependency transfers to 2 GiB/three minutes. Cancellation
+The image tag is `zuse-tools:pi-1.8.0-session6`. `npm start` builds it if absent.
+Coding containers have 2 CPUs, 4 GiB RAM and a 1 GiB source tmpfs. The downloader
+has 6 GiB RAM, a 3 GiB workspace and 1.5 GiB temporary cache. Installs are bounded to
+ten minutes and streamed dependency transfers to 3 GiB/five minutes. Cancellation
 removes the downloader and no host extraction occurs. Native rebuilds have a
 five-minute limit; long commands return a session ID after the requested wait.
 
-Direct npm registry requests from Bash use offline mode and fail promptly even
+Unless the proxy allows registry.npmjs.org, direct npm requests use offline mode and fail promptly even
 behind `tail`, with an explicit instruction to use the installer tool. They cannot
 be fixed by deleting lockfiles or repeating direct registry installs.
 Three uncached-install failures also stop the run even when the model changes

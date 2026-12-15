@@ -12,6 +12,14 @@ npm run eval -- check
 ```
 
 The first Zuse run prepares a shared Linux tool runtime. It is cached for later runs.
+The controller exposes the six file tools plus Zuse's production `exec_command`
+and `write_stdin`. A task-local process keeps up to three interactive commands
+alive between calls, including while other tools run. Harbor owns the workspace,
+prepared dependencies, network policy and deadline. The process guard removes
+rollout processes before verification. Browser, package proxy, GitHub and session
+recovery workflows are covered separately by application tests.
+Start a fresh baseline for this shell interface. The comparison signature
+separates it from older Bash-only runs.
 The frozen catalog already records qualification; you do not need to repeat all control runs to start evaluating Zuse.
 
 ## Run

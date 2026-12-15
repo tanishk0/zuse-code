@@ -123,8 +123,8 @@ Defaults: `ZUSE_REVIEW_HOURLY_LIMIT=20` builds/user/rolling hour,
 `ZUSE_PUBLISH_HOURLY_LIMIT=20` new approvals/user/rolling hour, and
 `ZUSE_PUBLISH_MAX_RETRIES=5` explicit retries/publication. Reviews reserve two
 deployment sandbox slots. Review containers stay offline and auto-remove after
-three minutes. Bounds are 5,000 filesystem entries, 16 MiB/file, 64 MiB copied
-content, 8 MiB changed blob content and a 32 MiB artifact. Large ignored directories
+twenty minutes. Bounds are 50,000 filesystem entries, 16 MiB/file, 512 MiB copied
+content, 16 MiB changed blob content and a 64 MiB artifact. Large ignored directories
 can hit transfer limits; Git submodules are rejected explicitly.
 
 Main files: `src/review/`, `src/publishing/`, `docker/sandbox/review.ts` and

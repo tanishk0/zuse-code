@@ -128,7 +128,8 @@ class Retention(unittest.TestCase):
             runtime = cache / "runtime-fixture.tar.gz"
             runtime.write_bytes(b"shared tool runtime")
             runtime.with_suffix(".json").write_text('{"version": "fixture"}', encoding="utf-8")
-            (root / "agent.ts").write_text("project source must not be copied", encoding="utf-8")
+            (root / "src").mkdir()
+            (root / "src/agent.ts").write_text('export const AGENT_PROMPT_VERSION = "fixture-v5";', encoding="utf-8")
             (suites / "fixture.json").write_text(json.dumps({"benchmarks": [
                 {"name": "fixture", "adapter": "swebench-lite", "dataset": {}}]}), encoding="utf-8")
             args = argparse.Namespace(suite="fixture", baseline=None, rpm=30, agent="zuse", label="retention-test", limit=None,
@@ -161,6 +162,8 @@ class Retention(unittest.TestCase):
                 self.assertEqual(manifest["source_retention"], "metadata-only")
                 self.assertEqual(manifest["source_hash"], "source-fingerprint")
                 self.assertEqual(manifest["execution_limits"]["batch_size"], 10)
+                self.assertEqual(manifest["prompt_version"], "fixture-v5")
+                self.assertEqual(manifest["execution_limits"]["shell_tools"], ["exec_command", "write_stdin"])
                 self.assertEqual(manifest["execution_limits"]["batch_interval_seconds"], 60)
                 self.assertEqual(manifest["harness_commit"], "a" * 40)
                 self.assertTrue(manifest["dirty"])

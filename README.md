@@ -186,7 +186,31 @@ Docker volume usage is separate from the object storage quota.
 For optional binary downloads set `ZUSE_ASSET_HOSTS` on the worker to
 comma-separated exact hostnames. The metered `downloadAsset` tool accepts
 public HTTPS on those hosts, checks each redirect and creates a new file
-in the workspace root. The shell remains offline.
+in the workspace root.
+
+### Optional shell HTTPS proxy
+
+Set `ZUSE_SANDBOX_HTTPS_HOSTS` on the worker to comma-separated exact hosts
+and restart it. An empty list (default) disables the proxy. Docker networking
+stays disabled. For example, allow `pypi.org,files.pythonhosted.org` and run
+`python3 -m venv /tmp/venv && /tmp/venv/bin/pip install six`.
+See `.env.example` for other registry hosts. Prefer `installDependencies` for npm.
+
+Each shell gets a loopback HTTPS proxy and temporary certificate. It terminates
+TLS locally for approved hosts on port 443. The worker fetches the URL over
+verified HTTPS while the shell is polled. Only GET and HEAD are supported
+(HEAD uses a GET with the body discarded). The worker checks each redirect and
+DNS result and forwards no client headers or body. Authenticated registries,
+uploads and tools that ignore proxy settings are unsupported.
+The proxy has its own per-run budget shared across shells. Defaults are
+5,000 requests (`ZUSE_PACKAGE_RUN_REQUESTS`), 250 MiB per response
+(`ZUSE_PACKAGE_MAX_MIB`) and 2 GiB total (`ZUSE_PACKAGE_RUN_MIB`).
+Responses stream in chunks. Failed attempts and delivered bytes count.
+These limits cover every approved proxy host, including documentation sites.
+Worker web search, fetch and asset tools share a separate 30 requests per run
+and 2 MiB per response by default. Only approve trusted hosts. Any code
+in the sandbox can send data in URL paths or queries to those hosts.
+Worker web tools and the isolated npm installer retain their separate policies.
 
 ### Browser previews
 
@@ -200,7 +224,8 @@ fill, press keys or scroll. `browser_console` reports recent messages and page e
 `browser_screenshot` sends a 1024 × 720 JPEG to the vision model on the next turn.
 Saved transcripts keep the text summary only. Checkpoints pause and resume the
 preview. File edits and ordinary commands preserve the page. Hot reload depends on the development server.
-Harbor evals continue to use the original seven file and shell tools.
+Harbor evals share the six file tools and the production `exec_command` and
+`write_stdin` shell sessions. Harbor supplies the task image and network policy.
 
 The adapter exposes partial tool output. Tool failures go back to Pi for correction.
 A completed run means execution ended; it does not guarantee a solved task.
@@ -210,15 +235,17 @@ A completed run means execution ended; it does not guarantee a solved task.
 | Resource | Limit |
 |---|---|
 | CPU | 2 CPUs for coding; 1 for import/provisioning/review |
-| RAM / RAM+swap | 3 GiB / 3 GiB for coding; 4 GiB for dependency provisioning; 512 MiB for import/review |
+| RAM / RAM+swap | 4 GiB for coding, 6 GiB for npm provisioning, 2 GiB per import or review container. Swap disabled |
 | Processes | 256 |
-| Writable source workspace | 512 MiB tmpfs for coding, owned by UID 1000 |
+| Writable workspace | 1 GiB coding and GitHub import, 1.5 GiB review, 3 GiB npm provisioning |
 | Dependencies / Next build cache | Session dependency volume and container-local Next cache |
-| Temporary files | 64 MiB tmpfs |
+| Temporary files | 1 GiB for coding, 1.5 GiB for npm provisioning, 128 MiB for import/review |
 | Tool duration | Browser calls default to 35 seconds. Shell calls yield after a bounded wait and support Stop. |
 | Run duration | No active-run deadline or hourly/daily compute-time quota |
 | Tool transport output | 2 MiB per call |
-| Imported workspace | 2 MiB/file, 32 MiB total, 5,000 files |
+| Imported source and review input | 16 MiB/file, 512 MiB total, 50,000 entries including directories |
+| Checkpoints | 1,152 MiB TAR, 1,280 MiB stored object, 10 GiB saved storage per user by default |
+| Review output | 16 MiB of new blobs, 64 MiB total artifact |
 
 Tmpfs usage counts toward container memory. The root filesystem is read-only;
 tools run as UID 1000 with all capabilities dropped and no new privileges. No host
@@ -227,7 +254,7 @@ Workspace import excludes `.git`, `node_modules`, `.next`, `.zuse`, `.ssh`, `.aw
 `.agents` and `.env*`; symlinks and nonregular entries are rejected. This is not a
 general secret scanner: choose an input directory containing only intended files.
 
-The coding shell remains offline. The agent's `installDependencies` tool provisions
+The coding shell is offline by default. The agent's `installDependencies` tool provisions
 public npm packages in a separate disposable network container, using validated
 manifests/lockfiles with scripts disabled and no source code, `.npmrc`, Git metadata
 or provider credentials. It then disconnects that container, transfers dependencies,
@@ -237,7 +264,10 @@ existing version pins where possible. `legacyPeerDeps: true` is available when a
 project requires it. This currently supports a single root npm project; private
 registries, arbitrary URL/Git/file dependencies and npm workspaces are rejected.
 
-Node, Bash, Git, ripgrep, fd, Python, Make and C++ build tools are preinstalled.
+The image includes Node.js, Python 3, C/C++ (GCC), OpenJDK 21, Go, Rust with
+Cargo, the .NET 10 SDK, Bash, Git, ripgrep, fd and Make. The coding sandbox
+stays offline by default. Use the isolated npm installer, the optional shell
+HTTPS gateway above, or dependencies included in the project or toolchain.
 `node_modules` and `.next` are excluded from checkpoint saves/restores; source,
 lockfiles and conversation remain durable. After a restore, check for cached dependencies before provisioning from the saved lockfile.
 Direct npm registry requests from Bash still fail promptly in offline mode and
