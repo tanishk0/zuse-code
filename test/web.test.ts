@@ -7,6 +7,18 @@ import { connectPinned, publicAddress, publicUrl, SafeHttp, type Connect } from 
 import { WebService } from "../src/web/service.js";
 import { webSettings } from "../src/web/config.js";
 
+test("asset downloads require explicit HTTPS hosts on every hop and preserve bytes", async () => {
+  const bytes = Buffer.from([0, 255, 42]);
+  const http = new SafeHttp([], async () => [{ address: "8.8.8.8", family: 4 }], async url => url.pathname === "/redirect"
+    ? { status: 302, headers: { location: "https://unlisted.example/file" }, body: "" }
+    : { status: 200, headers: {}, body: "", bytes });
+  const web = new WebService(webSettings({ ZUSE_ASSET_HOSTS: "cdn.example" }), http);
+  assert.deepEqual(await web.asset("https://cdn.example/file"), bytes);
+  for (const url of ["http://cdn.example/file", "https://x.cdn.example/file", "https://cdn.example/redirect"])
+    await assert.rejects(web.asset(url), /explicitly allowed/);
+  await assert.rejects(new WebService(webSettings({}), http).asset("https://cdn.example/file"), /explicitly allowed/);
+});
+
 test("web policy rejects private, mapped, metadata, reserved and alternate-protocol destinations", () => {
   for (const value of ["127.0.0.1", "10.0.0.1", "172.16.1.2", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "192.0.2.1", "::1", "::ffff:127.0.0.1", "fc00::1", "fe80::1", "2001:db8::1", "2002:7f00:1::1", "64:ff9b::7f00:1"])
     assert.equal(publicAddress(value), false, value);

@@ -6,6 +6,11 @@ import { webSettings, type WebSettings } from "./config.js";
 export class WebService {
   constructor(readonly settings: WebSettings = webSettings(), private http = new SafeHttp(settings.blockedHosts), private searchTransport: typeof fetch = fetch) {}
   private signal(signal?: AbortSignal) { return AbortSignal.any([AbortSignal.timeout(this.settings.timeoutMs), ...(signal ? [signal] : [])]); }
+  async asset(url: string, signal?: AbortSignal) {
+    const response = await this.http.get(url, this.signal(signal), this.settings.maxBytes, this.settings.assetHosts);
+    if (response.status !== 200 || !response.bytes) throw new Error("Asset download failed (HTTP " + response.status + ").");
+    return response.bytes;
+  }
   async fetch(url: string, signal?: AbortSignal) {
     const response = await this.http.get(url, this.signal(signal), this.settings.maxBytes);
     if (response.status < 200 || response.status >= 300) throw new Error(`Web page returned HTTP ${response.status}.`);

@@ -6,7 +6,7 @@ import { isIP } from "node:net";
 import ipaddr from "ipaddr.js";
 
 export interface Address { address: string; family: number }
-export interface WebResponse { status: number; headers: Record<string, string | undefined>; body: string }
+export interface WebResponse { status: number; headers: Record<string, string | undefined>; body: string; bytes?: Buffer }
 export type ResolveHost = (host: string) => Promise<Address[]>;
 export type Connect = (url: URL, address: Address, signal: AbortSignal, maxBytes: number) => Promise<WebResponse>;
 const resolveHost: ResolveHost = (host) => lookup(host, { all: true, verbatim: true });
@@ -48,7 +48,10 @@ export const connectPinned: Connect = (url, address, signal, maxBytes) => new Pr
       chunks.push(chunk);
     });
     response.once("error", () => reject(new Error("Web response was interrupted or exceeded its limits.")));
-    response.once("end", () => accept({ status, headers, body: Buffer.concat(chunks).toString("utf8") }));
+    response.once("end", () => {
+      const bytes = Buffer.concat(chunks);
+      accept({ status, headers, body: bytes.toString("utf8"), bytes });
+    });
   });
   request.once("error", () => reject(limitFailure ?? new Error(signal.aborted ? "Web request was cancelled or timed out." : "Web connection failed.")));
   request.end();
@@ -62,7 +65,7 @@ async function bounded<T>(action: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 export class SafeHttp {
   constructor(readonly blockedHosts: readonly string[], private resolver: ResolveHost = resolveHost, private connect: Connect = connectPinned) {}
-  async get(value: string, signal: AbortSignal, maxBytes: number) {
+  async get(value: string, signal: AbortSignal, maxBytes: number, allowedHosts?: readonly string[]) {
     let url = publicUrl(value, this.blockedHosts);
     // Also reject aliases pointing to known control-plane addresses, including publicly routed infrastructure.
     const blocked = new Set<string>();
@@ -74,6 +77,8 @@ export class SafeHttp {
     }));
     for (let redirect = 0; redirect <= 3; redirect++) {
       signal.throwIfAborted();
+      if (allowedHosts && (url.protocol !== "https:" || !allowedHosts.includes(url.hostname)))
+        throw new Error("Asset downloads require HTTPS and an explicitly allowed host.");
       const host = url.hostname.replace(/^\[|\]$/g, ""), addresses = isIP(host) ? [{ address: host, family: isIP(host) }] : await bounded(this.resolver(host), signal);
       if (!addresses.length || addresses.some((item) => !publicAddress(item.address) || blocked.has(ipaddr.process(item.address).toString())))
         throw new Error("Web DNS resolved to a private, reserved or infrastructure address.");

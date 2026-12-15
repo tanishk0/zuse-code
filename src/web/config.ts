@@ -11,7 +11,8 @@ export function webSettings(env: NodeJS.ProcessEnv = process.env) {
   for (const host of (env.ZUSE_WEB_BLOCKED_HOSTS ?? "").split(",").filter(Boolean)) blockedHosts.add(host.trim().toLowerCase());
   const braveKey = env.ZUSE_BRAVE_SEARCH_API_KEY?.trim();
   const tavilyKey = env.ZUSE_TAVILY_API_KEY?.trim();
-  return { searchKey: braveKey || tavilyKey, searchProvider: braveKey || !tavilyKey ? "brave" : "tavily", blockedHosts: [...blockedHosts],
+  const assetHosts = (env.ZUSE_ASSET_HOSTS ?? "").split(",").map(host => host.trim().toLowerCase()).filter(Boolean);
+  return { assetHosts, searchKey: braveKey || tavilyKey, searchProvider: braveKey || !tavilyKey ? "brave" : "tavily", blockedHosts: [...blockedHosts],
     timeoutMs: integer("ZUSE_WEB_TIMEOUT_MS", 10000, 30000), maxBytes: integer("ZUSE_WEB_MAX_BYTES", 2097152, 4194304),
     maxChars: integer("ZUSE_WEB_MAX_CHARS", 12000, 24000), hourlyRequests: integer("ZUSE_WEB_HOURLY_REQUESTS", 60, 10000),
     perRunRequests: integer("ZUSE_WEB_RUN_REQUESTS", 12, 100),
