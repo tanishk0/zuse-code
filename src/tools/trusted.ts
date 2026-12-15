@@ -6,7 +6,7 @@ import { prepareQuestion, type UserQuestion } from "../interactions/questions.js
 import { admitWeb } from "../web/admission.js";
 import { WebService } from "../web/service.js";
 
-export function trustedTools(repository: Repository, run: string, fence: string, web: WebService) {
+export function trustedTools(repository: Repository, run: string, fence: string, web: WebService, saveAsset?: (file: string, bytes: Buffer) => Promise<void>) {
   let pending: UserQuestion | undefined;
   const result = (data: object) => ({ content: [{ type: "text" as const, text: JSON.stringify(data) }], details: {} });
   const tools: ToolDefinition[] = [
@@ -35,5 +35,18 @@ export function trustedTools(repository: Repository, run: string, fence: string,
         return result({ questionId: pending.id, question: pending.question, options: pending.options, state: "waiting_for_user", instruction: "Stop now. The next user message will supply the answer. Do not repeat completed actions." });
       } },
   ];
+  if (saveAsset && web.settings.assetHosts.length) tools.push({
+    name: "downloadAsset", label: "Download asset", executionMode: "sequential",
+    description: "Save a public HTTPS asset as a new workspace root file. Never put secrets in URLs. Allowed hosts: " + web.settings.assetHosts.join(", "),
+    parameters: Type.Object({ url: Type.String({ maxLength: 2048 }), file: Type.String({ pattern: "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$" }) }, { additionalProperties: false }),
+    execute: async (_id, args, signal) => {
+      const { url, file } = args as { url: string; file: string };
+      await admitWeb(repository.pool, run, fence, "fetch", web.settings);
+      const bytes = await web.asset(url, signal);
+      signal?.throwIfAborted();
+      await saveAsset(file, bytes);
+      return result({ file, bytes: bytes.length });
+    },
+  });
   return { tools: tools.filter(tool => tool.name !== "webSearch" || web.settings.searchKey), shouldPause: () => Boolean(pending) };
 }
