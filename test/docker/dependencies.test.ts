@@ -19,7 +19,7 @@ test("npm dependencies support offline build/test, scripts remain offline and re
   const model = createServer(async (request, response) => {
     for await (const _ of request) { /* consume */ }
     const tool = step++ === 0 ? { name: "installDependencies", arguments: {} }
-      : step === 2 ? { name: "bash", arguments: { command: "npm run build && npm test" } } : undefined;
+      : step === 2 ? { name: "exec_command", arguments: { cmd: "npm run build && npm test" } } : undefined;
     const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: `dependency-call-${step}`, type: "function", function: { name: tool.name, arguments: JSON.stringify(tool.arguments) } }] }
       : { role: "assistant", content: "The real offline build and test passed." };
     response.writeHead(200, { "content-type": "text/event-stream" });
@@ -42,7 +42,7 @@ test("npm dependencies support offline build/test, scripts remain offline and re
     const events: AgentEvent[] = [];
     assert.equal(await agent.prompt("Install dependencies, build the app and run its tests.", (event) => events.push(event)), "completed", JSON.stringify(events));
     const completed = events.filter((event) => event.type === "tool.completed");
-    assert.deepEqual(completed.map((event) => event.name), ["installDependencies", "bash"]);
+    assert.deepEqual(completed.map((event) => event.name), ["installDependencies", "exec_command"]);
     assert.ok(completed.every((event) => !event.isError), JSON.stringify(completed));
     assert.match(JSON.stringify(completed), /offline-build-and-test-passed/);
     agent.dispose(); agent = undefined;
@@ -52,12 +52,12 @@ test("npm dependencies support offline build/test, scripts remain offline and re
     await first.dispose(); first = undefined;
     for (const name of names) await assert.rejects(dockerCommand(["volume", "inspect", name]), /no such volume/i);
     restored = await DockerSandbox.create(undefined, { archive });
-    assert.match(text(await restored.execute("bash", { command: "test ! -e node_modules/is-number && test ! -e .next/cache/probe && test -f package-lock.json && test -f dist/result.json && echo source-restored-without-dependency-cache" })), /source-restored-without-dependency-cache/);
+    assert.match(text(await restored.execute("exec_command", { cmd: "test ! -e node_modules/is-number && test ! -e .next/cache/probe && test -f package-lock.json && test -f dist/result.json && echo source-restored-without-dependency-cache" })), /source-restored-without-dependency-cache/);
     const originalLockfile = await dockerCommand(["exec", restored.name, "cat", "/workspace/package-lock.json"]);
     const reinstalled = await restored.execute("installDependencies", {});
     assert.ok(!reinstalled.isError, text(reinstalled));
     assert.equal(await dockerCommand(["exec", restored.name, "cat", "/workspace/package-lock.json"]), originalLockfile, "npm ci must preserve the lockfile bytes");
-    assert.match(text(await restored.execute("bash", { command: "npm run build && npm test" })), /offline-build-and-test-passed/);
+    assert.match(text(await restored.execute("exec_command", { cmd: "npm run build && npm test" })), /offline-build-and-test-passed/);
     const changed = { ...JSON.parse(manifest), devDependencies: { "is-odd": "3.0.1" } };
     await restored.execute("write", { path: "package.json", content: JSON.stringify(changed) });
     const updated = await restored.execute("installDependencies", { updateLockfile: true });

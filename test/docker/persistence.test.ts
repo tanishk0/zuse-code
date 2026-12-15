@@ -45,7 +45,7 @@ test("workspace archives preserve binary files, executable modes, symlinks, adde
   try {
     await writeFile(join(root, "delete-me.txt"), "initial");
     first = await DockerSandbox.create(root);
-    await first.execute("bash", { command: "rm delete-me.txt; printf '#!/bin/sh\\necho restored\\n' > run.sh; chmod +x run.sh; ln -s run.sh link; printf '\\000\\377\\001' > binary.dat" });
+    await first.execute("exec_command", { cmd: "rm delete-me.txt; printf '#!/bin/sh\\necho restored\\n' > run.sh; chmod +x run.sh; ln -s run.sh link; printf '\\000\\377\\001' > binary.dat" });
     const archive = join(root, "workspace.tar");
     await first.checkpoint(archive);
     await first.dispose();
@@ -55,7 +55,7 @@ test("workspace archives preserve binary files, executable modes, symlinks, adde
     await git.extract("first", rebuilt);
     assert.deepEqual(await readFile(rebuilt), await readFile(archive));
     restored = await DockerSandbox.create(undefined, { archive: rebuilt });
-    const result = await restored.execute("bash", { command: "test ! -e delete-me.txt && test -L link && test -x run.sh && ./link && od -An -tx1 binary.dat" });
+    const result = await restored.execute("exec_command", { cmd: "test ! -e delete-me.txt && test -L link && test -x run.sh && ./link && od -An -tx1 binary.dat" });
     const content = JSON.stringify(result);
     assert.match(content, /restored/);
     assert.match(content, /00 ff 01/);
@@ -198,11 +198,11 @@ test("a killed app is recovered from the committed pair without replaying its pa
   const server = createServer(async (req, res) => {
     for await (const _chunk of req) { /* consume request */ }
     requests++;
-    if (requests === 1) reply(res, undefined, { name: "bash", args: {
-      command: "echo partial > /workspace/uncommitted.txt; echo ready-to-crash; sleep 30",
+    if (requests === 1) reply(res, undefined, { name: "exec_command", args: {
+      cmd: "echo partial > /workspace/uncommitted.txt; echo ready-to-crash; sleep 30",
     } });
-    else if (requests === 2) reply(res, undefined, { name: "bash", args: {
-      command: "test ! -e /workspace/uncommitted.txt && echo restored-without-replay",
+    else if (requests === 2) reply(res, undefined, { name: "exec_command", args: {
+      cmd: "test ! -e /workspace/uncommitted.txt && echo restored-without-replay",
     } });
     else reply(res, "Recovery check passed.");
   });
@@ -258,9 +258,11 @@ test("a killed app is recovered from the committed pair without replaying its pa
 
 test("an unreadable workspace fails saving without replacing the checkpoint or discarding live files", { timeout: 60000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), "zuse-save-failure-"));
+  let requests = 0;
   const server = createServer(async (req, res) => {
     for await (const _chunk of req) { /* consume request */ }
-    reply(res, undefined, { name: "bash", args: { command: "echo unsaved > locked.txt; chmod 000 locked.txt" } });
+    if (requests++ > 0) return reply(res, "Done.");
+    reply(res, undefined, { name: "exec_command", args: { cmd: "echo unsaved > locked.txt; chmod 000 locked.txt" } });
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   const address = server.address(); assert.ok(address && typeof address !== "string");
