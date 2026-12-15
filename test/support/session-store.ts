@@ -79,6 +79,10 @@ export class SessionStore {
     if (!uuid.test(id)) throw new Error("Invalid checkpoint ID.");
     return join(this.directory, `${id}.jsonl`);
   }
+  async resume() {
+    const saved = await this.committed();
+    return { ...saved, archive: async () => saved.archive };
+  }
   async committed() {
     this.assertOwned();
     const checkpoint = this.state.checkpoint;

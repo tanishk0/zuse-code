@@ -108,9 +108,8 @@ export class PostgresSessionStore implements SessionPersistence {
         const chain = base?.bundle_hash ? await this.bundleChain(base.id) : [];
         if (chain.length && !this.bundles.has(base.id))
           await this.bundles.load(chain, (key, path) => this.objects.download(key, path));
-        // Bound restore depth without retaining every intermediate bundle.
-        parent = (chain.length >= 10 ? chain[0] : chain.at(-1))?.id;
-        const bundle = await this.bundles.save(id, file, parent);
+        const { bundle, parent: bundleParent } = await this.bundles.save(id, file, chain.map(row => row.id));
+        parent = bundleParent;
         gitCommit = this.bundles.commitId(id);
         bundleHash = await fileHash(bundle);
         workspaceKey = `sessions/${this.state.id}/checkpoints/${id}/workspace.bundle`;
@@ -155,25 +154,35 @@ export class PostgresSessionStore implements SessionPersistence {
     return chain.rows;
   }
   async committed(id = this.state.checkpoint?.id) {
+    const saved = await this.resume(id);
+    return { ...saved, archive: await saved.archive() };
+  }
+  // Always verify history. A matching warm sandbox needs no tar reconstruction.
+  async resume(id = this.state.checkpoint?.id) {
     this.assertOwned();
     if (!id) throw new Error("Session has no committed checkpoint.");
     const row = (await this.client.query("SELECT * FROM checkpoints WHERE id=$1 AND session_id=$2", [id, this.state.id])).rows[0];
     if (!row) throw new Error("Checkpoint record is missing.");
+    const { text: history, cursor } = await readHistory(this.client, this.objects, this.state.id, row);
+    if (id === this.state.checkpoint?.id) this.history = cursor;
+    const checkpoint: Checkpoint = { id: row.id, createdAt: row.created_at.toISOString(), reason: row.reason,
+      workspaceHash: row.workspace_hash, historyHash: row.history_hash };
+    return { history, checkpoint, archive: () => this.restoreArchive(checkpoint) };
+  }
+  private async restoreArchive({ id, workspaceHash }: Checkpoint) {
+    this.assertOwned();
     const archive = join(this.directory, `${id}-${randomUUID()}.tar`);
     try {
-      const workspace = row.workspace_key ? row : await this.workspace(id);
+      const workspace = await this.workspace(id);
       if (workspace.bundle_hash) {
         if (!this.bundles.has(workspace.id)) await this.bundles.load(await this.bundleChain(workspace.id), (key, file) => this.objects.download(key, file));
         if (workspace.git_commit && this.bundles.commitId(workspace.id) !== workspace.git_commit) throw new Error("Git checkpoint mismatch.");
         await this.bundles.extract(workspace.id, archive);
       } else await this.objects.download(workspace.workspace_key, archive);
-      const { text: history, cursor } = await readHistory(this.client, this.objects, this.state.id, row);
-      if (await fileHash(archive) !== row.workspace_hash) {
+      if (await fileHash(archive) !== workspaceHash) {
         throw new Error("Checkpoint integrity check failed; no files or commands were restored.");
       }
-      if (id === this.state.checkpoint?.id) this.history = cursor;
-      return { archive, history, checkpoint: { id: row.id, createdAt: row.created_at.toISOString(), reason: row.reason,
-        workspaceHash: row.workspace_hash, historyHash: row.history_hash } };
+      return archive;
     } catch (error) { await rm(archive, { force: true }); throw error; }
   }
   async writeRunHistory(entries: HistoryEntry[]) {
