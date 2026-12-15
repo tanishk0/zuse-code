@@ -113,8 +113,7 @@ const manager = SessionManager.inMemory(logs);
 const agent = await createMinimalAgent(config, logs, { tools, toolWorkspace: init.cwd,
   environmentDescription: `File and shell tools execute in Harbor's Linux task environment at ${init.cwd}. Use sandbox paths, not controller paths. The task's network policy applies. ` },
   { manager, onHistory: async () => { await writeFile(resolve(logs, "native.jsonl"),
-    [manager.getHeader(), ...manager.getEntries()].map((entry) => JSON.stringify(scrub(entry))).join("\n") + "\n"); },
-    onTurnEnd: async () => {} }, stream);
+    [manager.getHeader(), ...manager.getEntries()].map((entry) => JSON.stringify(scrub(entry))).join("\n") + "\n"); } }, stream);
 try {
   const status = await agent.prompt(init.instruction, (event) => send({ type: "event", event }), controller.signal);
   const result = { status, failureClass, llmCalls: calls, rateLimitWaitMs: waitMs, usageComplete: usageComplete && calls > 0,

@@ -10,6 +10,7 @@ import type { AgentConfig } from "./config.js";
 import { mapPiEvent, redact, type AgentEvent, type RunStatus } from "./events.js";
 import { RepeatedToolGuard } from "./tools/repetition.js";
 import { browserTools } from "./sandbox/browser.js";
+import { shellTools } from "./sandbox/shell.js";
 
 // Explicit loader avoids discovering global/project extensions, packages and commands.
 export const AGENT_PROMPT_VERSION = "zuse-core-v5";
@@ -28,7 +29,7 @@ function emptyResources(toolWorkspace?: string, environmentDescription?: string,
       "Return a concise summary with file paths, line numbers, evidence and any uncertainty. Do not claim to have run tests." : undefined,
     getSystemPromptSource: () => undefined,
     getAppendSystemPrompt: () => investigator ? [] : [
-      (toolWorkspace ? environmentDescription ?? `File and shell tools execute in a Linux Docker sandbox at ${toolWorkspace}; use these paths, not host paths. The shell has no internet access. Use installDependencies to provision public npm packages before running builds/tests, and again after restoring a sandbox: node_modules and .next caches are not checkpointed. It downloads packages without scripts or source code, then runs rebuild scripts offline. If package.json changed, use updateLockfile:true; use legacyPeerDeps:true only when required by this project. Do not retry offline npm installs or delete lockfiles to fix registry access. Private registries, URL/Git/file dependencies and npm workspaces are currently unsupported; report those blockers clearly. Build-time font/browser downloads also remain offline: use local/vendored assets (such as packaged fonts) or report the specific requirement instead of repeatedly reinstalling dependencies. Web tools use a separate trusted network service. ` : "") +
+      (toolWorkspace ? environmentDescription ?? `File and shell tools execute in a Linux Docker sandbox at ${toolWorkspace}; use these paths, not host paths. The shell has no internet access. Use installDependencies to provision public npm packages before running builds/tests, when dependencies are missing or stale. Check existing installations first. installDependencies downloads packages without scripts or source code, then runs rebuild scripts offline. If package.json changed, use updateLockfile:true; use legacyPeerDeps:true only when required by this project. Do not retry offline npm installs or delete lockfiles to fix registry access. Private registries, URL/Git/file dependencies and npm workspaces are currently unsupported; report those blockers clearly. Build-time font/browser downloads also remain offline: use local/vendored assets (such as packaged fonts) or report the specific requirement instead of repeatedly reinstalling dependencies. Web tools use a separate trusted network service. ` : "") +
       "You are Zuse Code. Work in the provided workspace. Inspect before editing, " +
       "prefer focused checks against the actual code over repeated toy experiments. " +
       "Once the evidence identifies a cause, implement a minimal fix and test it; avoid repeating equivalent diagnostics or searching unavailable history. " +
@@ -46,7 +47,7 @@ function emptyResources(toolWorkspace?: string, environmentDescription?: string,
 
 export async function createMinimalAgent(config: AgentConfig, workspace: string,
   remote: { tools: ToolDefinition[]; toolWorkspace: string; environmentDescription?: string },
-  persistence?: { manager: SessionManager; onHistory: () => Promise<void>; onTurnEnd: () => Promise<void> },
+  persistence?: { manager: SessionManager; onHistory: () => Promise<void> },
   stream?: StreamFunction, extras: { tools?: ToolDefinition[]; shouldPause?: () => boolean; investigator?: boolean } = {}) {
   const cwd = resolve(workspace);
   const hasBrowser = remote.tools.some(tool => tool.name === "browser_open");
@@ -71,11 +72,15 @@ export async function createMinimalAgent(config: AgentConfig, workspace: string,
   await modelRuntime.setRuntimeApiKey("zuse", config.apiKey);
   const model = modelRuntime.getModel("zuse", config.model);
   if (!model) throw new Error("Could not configure the selected model.");
-  const toolNames = extras.investigator ? [...inspectionTools] : ["read", "write", "edit", "bash", "grep", "find", "ls"];
+  const toolNames = [...inspectionTools];
+  if (!extras.investigator) {
+    const shell = remote.tools.some(tool => tool.name === "exec_command") ? shellTools.map(tool => tool.name) : ["bash"];
+    toolNames.push("write", "edit", ...shell);
+  }
   if (!extras.investigator && hasBrowser) toolNames.push(...browserTools.map(tool => tool.name));
   if (!extras.investigator && remote.tools.some((tool) => tool.name === "installDependencies")) toolNames.push("installDependencies");
   const extraTools = extras.investigator ? [] : extras.tools ?? [];
-  if (extraTools.some((tool) => !["webSearch", "webFetch", "askUser", "delegate"].includes(tool.name)) || new Set(extraTools.map((tool) => tool.name)).size !== extraTools.length)
+  if (extraTools.some((tool) => !["webSearch", "webFetch", "downloadAsset", "askUser", "delegate"].includes(tool.name)) || new Set(extraTools.map((tool) => tool.name)).size !== extraTools.length)
     throw new Error("Additional agent tools must come from the explicit trusted tool allowlist.");
   if (remote.tools.length !== toolNames.length ||
       toolNames.some((name) => !remote.tools.some((tool) => tool.name === name))) {
@@ -93,7 +98,6 @@ export async function createMinimalAgent(config: AgentConfig, workspace: string,
   // Core listeners are awaited after Pi's own session listener has appended the entries.
   const unpersist = persistence ? session.agent.subscribe(async (event) => {
     if (event.type === "message_end") await persistence.onHistory();
-    if (event.type === "turn_end") await persistence.onTurnEnd();
   }) : undefined;
   const unpause = session.agent.subscribe((event) => {
     // Abort synchronously after the completed askUser result, so later tools and the next model call cannot run.

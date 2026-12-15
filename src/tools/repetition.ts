@@ -23,7 +23,7 @@ export class RepeatedToolGuard {
     const encoded = (JSON.stringify(canonical(content)) ?? "null").replace(/[^"\\]*debug-\d+\.log/g, "[npm debug log]");
     // Different npm flags do not change the missing network capability. Count these
     // attempts across intervening inspections, rather than only matching exact commands.
-    if (name === "bash" && isError && /ENOTCACHED/.test(encoded) && /Sandbox capability:/.test(encoded)) {
+    if (["bash", "exec_command", "write_stdin"].includes(name) && isError && /ENOTCACHED/.test(encoded) && /Sandbox capability:/.test(encoded)) {
       if (++this.offlineFailures >= 3) return "offline-install" as const;
     }
     const key = createHash("sha256").update(JSON.stringify([name, canonical(args), encoded, isError])).digest("hex");

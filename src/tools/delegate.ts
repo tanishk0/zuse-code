@@ -15,19 +15,7 @@ export interface Delegation {
 // One instance per worker run. Only the parent owns the workspace and checkpoints.
 export function delegateTool(config: AgentConfig, cwd: string, tools: ToolDefinition[], options: Delegation): ToolDefinition {
   let remaining = options.limit;
-  let reads = Promise.resolve();
-  // Docker cleans up processes after each command, so only model calls can overlap.
-  const readers = tools.filter(tool => inspectionTools.includes(tool.name)).map(tool => ({
-    ...tool,
-    execute: (...[id, args, signal, update, context]: Parameters<typeof tool.execute>) => {
-      const result = reads.then(() => {
-        signal?.throwIfAborted();
-        return tool.execute(id, args, signal, update, context);
-      });
-      reads = result.then(() => {}, () => {});
-      return result;
-    },
-  }));
+  const readers = tools.filter(tool => inspectionTools.includes(tool.name));
 
   async function investigate(task: string, signal?: AbortSignal) {
     signal?.throwIfAborted();
