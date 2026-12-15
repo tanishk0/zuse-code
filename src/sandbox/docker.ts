@@ -7,15 +7,17 @@ import { Type } from "typebox";
 import type { DependencyOptions } from "./dependency-policy.js";
 import {
   createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition,
-  createBashToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition,
+  createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { dockerCommand } from "./process.js";
 import { transferArchive } from "./archive.js";
-import { browserTools, startBrowser } from "./browser.js";
+import { browserTools } from "./browser.js";
+import { startHelper } from "./helper.js";
+import { ShellSessions, shellTools, type ShellArgs } from "./shell.js";
 
-export const SANDBOX_IMAGE = "zuse-tools:pi-1.8.0-browser1";
+export const SANDBOX_IMAGE = "zuse-tools:pi-1.8.0-session2";
 const tools = [createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition,
-  createBashToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition];
+  createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition];
 type ToolResult = Awaited<ReturnType<ToolDefinition["execute"]>>;
 type ToolUpdate = Parameters<ToolDefinition["execute"]>[3];
 
@@ -47,18 +49,60 @@ async function importFiles(directory: string): Promise<ImportFile[]> {
 }
 
 export class DockerSandbox {
-  readonly name: string;
+  name: string;
   private closed = false;
   private poisoned = false;
   private active = false;
-  private browser?: ReturnType<typeof startBrowser>;
+  private browser?: Awaited<ReturnType<typeof startHelper>>;
+  private shell = new ShellSessions();
+  get shellIds() { return this.shell.ids; }
+  private readers = 0;
+  private parked = false;
+  private manifest?: string;
+  private fingerprint() {
+    return dockerCommand(["exec", this.name, "node", "-e", `
+      const fs = require("fs"), hash = require("crypto").createHash("sha256");
+      for (const path of ["package.json","package-lock.json","npm-shrinkwrap.json",".npmrc"]) {
+        if (!fs.existsSync(path)) continue;
+        const stat = fs.lstatSync(path);
+        if (!stat.isFile() || stat.size > 8*1024*1024) { console.log("invalid"); process.exit(); }
+        hash.update(path + ":" + stat.size + ":").update(fs.readFileSync(path));
+      }
+      console.log(hash.digest("hex"));
+    `]);
+  }
+  async trackDependencies() { this.manifest = await this.fingerprint(); }
+  async cacheable() {
+    return this.parked && !this.poisoned && this.manifest?.trim() !== "invalid" && this.manifest === await this.fingerprint();
+  }
+  async freeze() {
+    await this.controlTools("pause");
+    this.parked = true;
+  }
+  async wake(name: string) {
+    this.name = name;
+    if (!await this.healthy()) return false;
+    await this.controlTools("resume");
+    this.parked = false;
+    return true;
+  }
+  static async restart(id: string, token: string, archive: string) {
+    const sandbox = new DockerSandbox(0, true, id, token);
+    if ((await dockerCommand(["inspect", "--format", "{{.Config.Image}}", sandbox.name])).trim() !== SANDBOX_IMAGE)
+      throw new Error("Recreate sandbox with the current tool image.");
+    if (await sandbox.healthy()) await dockerCommand(["stop", "-t", "1", sandbox.name]);
+    await dockerCommand(["start", sandbox.name]);
+    await transferArchive(sandbox.name, archive, "restore");
+    return sandbox;
+  }
+  get hasServices() { return Boolean(this.browser || this.shellIds.length); }
   private constructor(readonly toolTimeoutMs: number, private readonly coding: boolean, sessionId?: string, executionToken?: string) {
     if (sessionId && !/^[0-9a-f-]{36}$/.test(sessionId)) throw new Error("Invalid sandbox session ID.");
     if (executionToken && !/^[0-9a-f-]{36}$/.test(executionToken)) throw new Error("Invalid execution token.");
     this.name = sessionId ? `zuse-session-${sessionId}${executionToken ? `-${executionToken}` : ""}` : `zuse-${randomUUID()}`;
   }
 
-  static async create(workspace: string | undefined, options: { toolTimeoutMs?: number; sessionId?: string; archive?: string; executionToken?: string; empty?: boolean; githubImporter?: boolean; dependencyInstaller?: boolean; ephemeral?: boolean } = {}) {
+  static async create(workspace: string | undefined, options: { dependencyVolume?: string; toolTimeoutMs?: number; sessionId?: string; archive?: string; executionToken?: string; empty?: boolean; githubImporter?: boolean; dependencyInstaller?: boolean; ephemeral?: boolean } = {}) {
     if (!workspace && !options.archive && !options.empty) throw new Error("A workspace or checkpoint archive is required.");
     if (options.githubImporter && (!options.empty || workspace || options.archive || options.sessionId || options.executionToken)) throw new Error("GitHub importers must be empty disposable containers.");
     if (options.dependencyInstaller && (!options.empty || workspace || options.archive || options.sessionId || options.executionToken || options.githubImporter || options.ephemeral)) throw new Error("Dependency installers must be empty disposable containers.");
@@ -72,8 +116,9 @@ export class DockerSandbox {
       await dockerCommand(["run", "-d", "--name", sandbox.name, "--label", "zuse.managed=phase2",
         ...(provisioning || options.ephemeral ? ["--rm", "--label", `zuse.role=${options.dependencyInstaller ? "dependencies" : options.githubImporter ? "github-import" : "review"}`] : []),
         ...(options.sessionId ? ["--label", `zuse.session=${options.sessionId}`] : []),
+        ...(options.dependencyVolume ? ["--label", "zuse.reusable=session1"] : []),
         ...(options.executionToken ? ["--label", `zuse.execution=${options.executionToken}`] : []),
-        "--pull=never", "--user", "1000:1000", "--read-only", "--cap-drop=ALL",
+        "--pull=never", "--init", "--user", "1000:1000", "--read-only", "--cap-drop=ALL",
         "--security-opt=no-new-privileges", provisioning ? "--network=bridge" : "--network=none", `--cpus=${coding ? 2 : 1}`,
         // Network-disabled npm otherwise spends minutes retrying registry requests,
         // especially when a pipeline hides output until the install finishes.
@@ -83,7 +128,7 @@ export class DockerSandbox {
         "--env", "NEXT_TELEMETRY_DISABLED=1", "--env", "CI=true", "--env", "npm_config_nodedir=/usr/local",
         "--ulimit", "core=0",
         "--tmpfs", `/workspace:rw,exec,nosuid,nodev,size=${options.dependencyInstaller ? "2g" : coding ? "512m" : "256m"},uid=1000,gid=1000,mode=0700`,
-        ...(coding ? ["--mount", "type=volume,destination=/workspace/node_modules", "--mount", "type=volume,destination=/workspace/.next"] : []),
+        ...(coding ? ["--mount", `type=volume,destination=/workspace/node_modules${options.dependencyVolume ? ",source=" + options.dependencyVolume : ""}`, "--mount", "type=volume,destination=/workspace/.next"] : []),
         "--tmpfs", `/tmp:rw,nosuid,nodev,size=${options.dependencyInstaller ? "1g" : "64m"},mode=1777`, SANDBOX_IMAGE,
         ...(provisioning || options.ephemeral ? ["sleep", options.dependencyInstaller ? "900" : "180"] : [])]);
       if (options.archive) await transferArchive(sandbox.name, options.archive, "restore");
@@ -103,25 +148,25 @@ export class DockerSandbox {
     const name = `zuse-session-${sessionId}${executionToken ? `-${executionToken}` : ""}`;
     let owner: string;
     try { owner = await dockerCommand(["inspect", "--format", executionToken
-      ? '{{ index .Config.Labels "zuse.session" }}|{{ index .Config.Labels "zuse.execution" }}'
+      ? '{{ index .Config.Labels "zuse.session" }}|{{ if eq (index .Config.Labels "zuse.reusable") "session1" }}reusable{{ else }}{{ index .Config.Labels "zuse.execution" }}{{ end }}'
       : '{{ index .Config.Labels "zuse.session" }}', name]); }
     catch (error) {
       if (error instanceof Error && /no such (object|container)/i.test(error.message)) return;
       throw error;
     }
-    if (owner.trim() !== (executionToken ? `${sessionId}|${executionToken}` : sessionId)) throw new Error("Refusing to remove a container without the expected execution labels.");
+    if (!(executionToken && owner.trim() === `${sessionId}|reusable`) && owner.trim() !== (executionToken ? `${sessionId}|${executionToken}` : sessionId)) throw new Error("Refusing to remove a container without the expected execution labels.");
     await dockerCommand(["rm", "-f", "--volumes", name]);
   }
 
   async checkpoint(file: string) {
-    if (this.closed || this.poisoned || this.active) throw new Error("Sandbox must be healthy and idle before checkpointing.");
+    if (this.closed || this.poisoned || this.active || this.readers) throw new Error("Sandbox must be healthy and idle before checkpointing.");
     this.active = true;
     try {
       // Freeze the preview while archiving so browser state survives agent turns.
-      await this.controlTools(this.browser ? "pause" : "kill");
+      await this.controlTools(this.hasServices ? "pause" : "kill");
       await transferArchive(this.name, file, "save");
     } finally {
-      try { await this.controlTools(this.browser ? "resume" : "kill"); }
+      try { if (!this.parked) await this.controlTools(this.hasServices ? "resume" : "kill"); }
       catch (error) { this.poisoned = true; throw error; }
       finally { this.active = false; }
     }
@@ -137,20 +182,29 @@ export class DockerSandbox {
   }
 
   private controlTools(action: "kill" | "pause" | "resume" = "kill") {
-    if (action === "kill") { this.browser?.close(); this.browser = undefined; }
-    return dockerCommand(["exec", "--user", "1000:1000", this.name, "node", "/opt/zuse-tools/cleanup.ts", action], { timeoutMs: 10000 });
+    const keep = [...this.shell.pids, ...(this.browser ? [this.browser.id] : [])];
+    return dockerCommand(["exec", this.name, "node", "/opt/zuse-tools/cleanup.ts", action, ...keep.map(String)], { timeoutMs: 10000 });
+  }
+
+  private resetServices() {
+    this.browser?.close();
+    this.browser = undefined;
+    for (const id of this.shellIds) this.shell.close(id);
   }
 
   private async request(payload: object, signal?: AbortSignal, onUpdate?: ToolUpdate): Promise<ToolResult> {
     if (this.closed || this.poisoned) throw new Error("Sandbox is unavailable; create a new session.");
-    if (this.active) throw new Error("A sandbox tool is already executing.");
+    const name = "name" in payload ? String(payload.name) : "";
+    const reading = ["read", "grep", "find", "ls"].includes(name);
+    if (this.active || (!reading && this.readers)) throw new Error("A sandbox tool is already executing.");
     if (signal?.aborted) throw new Error("Sandbox tool cancelled.");
-    this.active = true;
+    if (reading) this.readers++; else this.active = true;
     const transport = new AbortController();
     let stopReason: string | undefined;
     let cleanup: Promise<unknown> | undefined;
     const stop = (reason: string) => {
       stopReason ??= reason;
+      if (!reading) this.resetServices();
       cleanup ??= this.controlTools().catch(async (error) => {
         this.poisoned = true;
         await dockerCommand(["kill", this.name]);
@@ -161,23 +215,32 @@ export class DockerSandbox {
     };
     const abort = () => stop("Sandbox tool cancelled.");
     signal?.addEventListener("abort", abort, { once: true });
-    const name = "name" in payload ? payload.name : undefined;
+    const shell = shellTools.some(tool => tool.name === name);
     const browsing = browserTools.some(tool => tool.name === name);
-    const timeout = this.toolTimeoutMs || (browsing ? 35000 : 0);
+    const timeout = this.toolTimeoutMs || (browsing ? 35000 : shell ? 75000 : 0);
     const timer = timeout ? setTimeout(() => stop("Sandbox tool timed out."), timeout) : undefined;
-    let keepPreview = false;
     let pending = "";
     let result: ToolResult | undefined;
     let remoteError: string | undefined;
     try {
-      if (this.browser && (!browsing || name === "browser_open")) await this.controlTools();
+      if (shell) {
+        const args = (payload as { args: ShellArgs }).args;
+        if ((name === "exec_command") !== ("cmd" in args)) throw new Error("Invalid shell arguments.");
+        result = await this.shell.run(this.name, args, text => onUpdate?.({ content: [{ type: "text", text }], details: {} }));
+        if (stopReason) throw new Error(stopReason);
+        return this.checkOffline(result);
+      }
+      if (this.browser && name === "browser_open") {
+        this.browser.close(); this.browser = undefined;
+        await this.controlTools();
+      }
       if (stopReason) throw new Error(stopReason);
       if (browsing) {
-        if (name === "browser_open") this.browser = startBrowser(this.name);
+        if (name === "browser_open") this.browser = await startHelper(this.name);
         if (!this.browser) throw new Error("Start the preview with browser_open first.");
-        const response = await this.browser.request(payload);
+        const response = await this.browser.request<ToolResult & { error?: string }>(payload);
         if (stopReason) throw new Error(stopReason);
-        keepPreview = !response.error || name !== "browser_open";
+        if (response.error && name === "browser_open") { this.browser.close(); this.browser = undefined; }
         if (response.error) throw new Error(response.error);
         return response;
       }
@@ -200,10 +263,6 @@ export class DockerSandbox {
       });
       if (stopReason) throw new Error(stopReason);
       if (pending.trim() || !result) throw new Error(remoteError ?? "Sandbox returned no complete result.");
-      if ("name" in payload && payload.name === "bash" && result.content.some((part) => part.type === "text" && /ENOTCACHED/.test(part.text))) {
-        result.content.push({ type: "text", text: "Sandbox capability: shell networking is disabled and this dependency is not cached. Use the installDependencies tool to download public npm dependencies, then run build/test commands here. Do not repeat offline npm installs or delete lockfiles to repair registry access." });
-        return { ...result, isError: true };
-      }
       return result;
     } catch (error) {
       throw new Error(stopReason ?? remoteError ?? (error instanceof Error ? error.message : "Sandbox execution failed."));
@@ -211,14 +270,22 @@ export class DockerSandbox {
       clearTimeout(timer);
       signal?.removeEventListener("abort", abort);
       try {
-        if (!keepPreview) await (cleanup ?? this.controlTools());
+        if (reading) this.readers--;
+        if (cleanup) await cleanup;
+        else if (!reading && (!browsing || !this.browser)) await this.controlTools();
       } catch (error) {
         this.poisoned = true;
         // Fail closed: never allow a new command after unconfirmed cleanup.
         try { await dockerCommand(["kill", this.name]); } catch { /* disposal retries removal */ }
         throw new Error(`Sandbox process cleanup failed; session disabled: ${error instanceof Error ? error.message : "unknown error"}`);
-      } finally { this.active = false; }
+      } finally { if (!reading) this.active = false; }
     }
+  }
+
+  private checkOffline(result: ToolResult) {
+    if (!result.content.some(part => part.type === "text" && /ENOTCACHED/.test(part.text))) return result;
+    result.content.push({ type: "text", text: "Sandbox capability: shell networking is disabled and this dependency is not cached. Use the installDependencies tool to download public npm dependencies, then run build/test commands here. Do not repeat offline npm installs or delete lockfiles to repair registry access." });
+    return { ...result, isError: true };
   }
 
   execute(name: string, args: unknown, signal?: AbortSignal, onUpdate?: ToolUpdate) {
@@ -228,7 +295,7 @@ export class DockerSandbox {
   }
 
   toolDefinitions(): ToolDefinition[] {
-    const previews = this.coding ? browserTools : [];
+    const interactive = this.coding ? [...browserTools, ...shellTools] : [];
     return [...tools.map((factory): ToolDefinition => {
       const definition = factory("/workspace");
       return { name: definition.name, label: definition.label, description: definition.description,
@@ -236,24 +303,25 @@ export class DockerSandbox {
         promptGuidelines: definition.promptGuidelines, executionMode: "sequential",
         execute: (id, args, signal, onUpdate) => this.request({ id, name: definition.name, args }, signal, onUpdate) };
     }), { name: "installDependencies", label: "Install npm dependencies",
-      description: "Install a root npm project's public registry dependencies in an isolated provisioner, then run lifecycle rebuild scripts offline. Use this before builds/tests when dependencies are absent. Source files and provider credentials never enter the downloader. Node_modules and Next build caches are disposable and excluded from checkpoints; call this again after resuming. Private registries, Git/URL/file dependencies and workspaces are unsupported.",
+      description: "Install a root npm project's public registry dependencies in an isolated provisioner, then run lifecycle rebuild scripts offline. Use this before builds/tests when dependencies are absent. Source files and provider credentials never enter the downloader. Check existing dependencies before installing. Stops managed processes and previews. Private registries, Git/URL/file dependencies and workspaces are unsupported.",
       promptSnippet: "Provision npm dependencies for builds/tests without giving shell tools internet access.", executionMode: "sequential" as const,
       parameters: Type.Object({ updateLockfile: Type.Optional(Type.Boolean({ description: "Use npm install to create/update the lockfile after editing package.json; otherwise npm ci uses the existing lockfile." })),
         legacyPeerDeps: Type.Optional(Type.Boolean({ description: "Use only if this project requires npm's legacy peer dependency resolution." })) }, { additionalProperties: false }),
       execute: (_id: string, args: unknown, signal?: AbortSignal, onUpdate?: ToolUpdate) => this.installDependencies(args, signal, onUpdate),
-    }, ...previews.map((tool): ToolDefinition => ({ ...tool, executionMode: "sequential",
-      execute: (id, args, signal) => this.request({ id, name: tool.name, args }, signal) }))];
+    }, ...interactive.map((tool): ToolDefinition => ({ ...tool, executionMode: "sequential",
+      execute: (id, args, signal, update) => this.request({ id, name: tool.name, args }, signal, update) }))];
   }
 
   private async installDependencies(args: unknown, signal?: AbortSignal, onUpdate?: ToolUpdate): Promise<ToolResult> {
     if (!args || typeof args !== "object" || Array.isArray(args) || Object.entries(args).some(([key, value]) => !["updateLockfile", "legacyPeerDeps"].includes(key) || typeof value !== "boolean")) throw new Error("Invalid dependency installer options.");
-    if (this.closed || this.poisoned || this.active) throw new Error("Sandbox must be healthy and idle before installing dependencies.");
+    if (this.closed || this.poisoned || this.active || this.readers) throw new Error("Sandbox must be healthy and idle before installing dependencies.");
     signal?.throwIfAborted();
     this.active = true;
     let log = "";
     const progress = (text: string) => { log = (log + text + "\n").slice(-12000); onUpdate?.({ content: [{ type: "text", text: log }], details: {} }); };
     try {
-      if (this.browser) await this.controlTools();
+      if (this.hasServices) { this.resetServices(); await this.controlTools(); }
+      this.manifest = undefined;
       const { provisionNpm } = await import("./dependencies.js");
       await provisionNpm(this.name, args as DependencyOptions, signal, progress);
     } catch (error) {
@@ -266,11 +334,13 @@ export class DockerSandbox {
     }
     progress("Running npm rebuild with networking disabled.");
     const rebuilt = await this.request({ id: randomUUID(), name: "bash", args: { command: "npm rebuild --offline --ignore-scripts=false --no-audit --no-fund", timeout: 300 } }, signal, onUpdate);
-    return { ...rebuilt, content: [{ type: "text", text: "Public npm dependencies installed. Lifecycle rebuild ran in the offline coding sandbox. Dependencies must be re-provisioned after a fresh sandbox restore." }, ...rebuilt.content] };
+    if (!rebuilt.isError) await this.trackDependencies();
+    return { ...rebuilt, content: [{ type: "text", text: "Public npm dependencies installed. Lifecycle rebuild ran in the offline coding sandbox. Check for missing dependencies after restoring." }, ...rebuilt.content] };
   }
 
   async dispose() {
     if (this.closed) return;
+    this.resetServices();
     try { await dockerCommand(["rm", "-f", "--volumes", this.name]); }
     catch (error) {
       if (!(error instanceof Error) || !/No such container/i.test(error.message)) throw error;
