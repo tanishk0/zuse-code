@@ -7,6 +7,40 @@ import { connectPinned, publicAddress, publicUrl, SafeHttp, type Connect } from 
 import { WebService } from "../src/web/service.js";
 import { webSettings } from "../src/web/config.js";
 
+test("package HTTP transport streams bounded chunks and stops on overflow", async () => {
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "application/octet-stream" });
+    for (let i = 0; i < 48; i++) res.write(Buffer.alloc(65536, i));
+    res.end("end");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const chunks: Buffer[] = [];
+    const get = (limit: number) => connectPinned(new URL(`http://fixture.invalid:${address.port}/`),
+      { address: "127.0.0.1", family: 4 }, AbortSignal.timeout(5000), limit, async bytes => { chunks.push(bytes); });
+    const tail = await get(4 * 1024 ** 2);
+    assert.ok(chunks.length >= 4 && chunks.every(chunk => chunk.length < 1024 ** 2));
+    const bytes = Buffer.concat([...chunks, tail.bytes!]);
+    assert.equal(bytes.length, 3145731);
+    assert.equal(bytes.subarray(-3).toString(), "end");
+    await assert.rejects(get(1024 * 1024), /byte limit/);
+  } finally { server.close(); }
+});
+
+test("sandbox GET checks the worker allowlist on every redirect and rejects private DNS", async () => {
+  const http = new SafeHttp([], async host => [{ address: host === "private.example" ? "10.0.0.1" : "8.8.8.8", family: 4 }],
+    async () => ({ status: 302, headers: { location: "https://other.example/" }, body: "" }));
+  const web = new WebService(webSettings({ ZUSE_SANDBOX_HTTPS_HOSTS: "Docs.example, private.example" }), http);
+  await assert.rejects(web.sandboxGet("docs.example/start"), /explicitly allowed/);
+  await assert.rejects(web.sandboxGet("private.example/"), /private/);
+  await assert.rejects(web.sandboxGet("docs.example:8080/"));
+  await assert.rejects(new WebService(webSettings({}), http).sandboxGet("docs.example/"), /explicitly allowed/);
+  assert.throws(() => webSettings({ ZUSE_SANDBOX_HTTPS_HOSTS: "*.example" }), /exact hostnames/);
+});
+
 test("asset downloads require explicit HTTPS hosts on every hop and preserve bytes", async () => {
   const bytes = Buffer.from([0, 255, 42]);
   const http = new SafeHttp([], async () => [{ address: "8.8.8.8", family: 4 }], async url => url.pathname === "/redirect"

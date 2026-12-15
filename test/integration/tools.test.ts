@@ -24,7 +24,7 @@ import { dockerCommand } from "../../src/sandbox/process.js";
 import { WebService } from "../../src/web/service.js";
 import { webSettings } from "../../src/web/config.js";
 import { SafeHttp } from "../../src/web/http.js";
-import { admitWeb } from "../../src/web/admission.js";
+import { admitPackage, admitWeb } from "../../src/web/admission.js";
 
 function reply(response: ServerResponse, tools: Array<{ name: string; args: object }> = [], text = "Complete.", finish = "stop") {
   response.writeHead(200, { "content-type": "text/event-stream" });
@@ -298,6 +298,31 @@ test("approved HTTPS assets reach the offline workspace without changing existin
   } finally { await h.close(); }
 });
 
+test("package downloads stream across the gateway without spending web requests", { timeout: 90000 }, async () => {
+  const settings = webSettings({ ZUSE_SANDBOX_HTTPS_HOSTS: "packages.example" });
+  const web = new WebService(settings, new SafeHttp([], async () => [{ address: "8.8.8.8", family: 4 }],
+    async (_url, _address, _signal, max, send) => {
+      assert.equal(max, 250 * 1024 ** 2);
+      for (let i = 0; i < 6; i++) await send!(Buffer.alloc(512 * 1024, i), 200);
+      return { status: 200, headers: {}, body: "", bytes: Buffer.from("end") };
+    }));
+  const h = await harness(web);
+  try {
+    const session = await h.session();
+    h.responses.push(res => reply(res, [{ name: "exec_command", args: {
+      cmd: "curl -fsS https://packages.example/demo | wc -c > count.txt", yield_time_ms: 30000,
+    } }]), res => reply(res));
+    await h.worker();
+    const id = await h.service.start(h.owner, session, "Check the package download.");
+    const run = await h.settled(id);
+    assert.equal(run.status, "completed", run.error);
+    assert.equal((await h.inspect(session, "cat count.txt")).trim(), "3145731");
+    assert.deepEqual((await h.repository.pool.query("SELECT requests,bytes FROM package_usage WHERE run_id=$1", [id])).rows,
+      [{ requests: 1, bytes: "3145731" }]);
+    assert.equal((await h.repository.pool.query("SELECT * FROM web_requests WHERE run_id=$1", [id])).rowCount, 0);
+  } finally { await h.close(); }
+});
+
 test("real Pi invokes trusted web tools with metering while its sandbox remains offline", { timeout: 90000 }, async () => {
   let searches = 0, fetches = 0;
   const settings = { ...webSettings({}), blockedHosts: [], searchKey: "brave-test-secret" };
@@ -329,6 +354,13 @@ test("real Pi invokes trusted web tools with metering while its sandbox remains 
     const results = await Promise.allSettled(Array.from({ length: 8 }, () => admitWeb(h.repository.pool, queued, "11111111-1111-4111-8111-111111111111", "search", limits)));
     assert.equal(results.filter((item) => item.status === "fulfilled").length, 2);
     await assert.rejects(admitWeb(h.repository.pool, queued, randomUUID(), "fetch", limits), /live run/);
+    const packages = { ...settings, packageRequests: 3, packageRunBytes: 10 };
+    const reserve = (bytes?: number) => admitPackage(h.repository.pool, queued, "11111111-1111-4111-8111-111111111111", packages, bytes);
+    for (const bytes of [undefined, 5]) {
+      const attempts = await Promise.allSettled(Array.from({ length: 6 }, () => reserve(bytes)));
+      assert.equal(attempts.filter(a => a.status === "fulfilled").length, bytes ? 2 : 3);
+    }
+    await assert.rejects(admitPackage(h.repository.pool, queued, randomUUID(), settings), /active/);
     await h.repository.pool.query("UPDATE runs SET status='cancelled',ended_at=now() WHERE id=$1", [queued]);
   } finally { await h.close(); }
 });

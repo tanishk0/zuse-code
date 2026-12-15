@@ -8,8 +8,12 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createMinimalAgent } from "../../src/agent.js";
 import { DockerSandbox } from "../../src/sandbox/docker.js";
+import { buildReview } from "../../src/review/build.js";
 import { dockerCommand } from "../../src/sandbox/process.js";
 import type { AgentEvent } from "../../src/events.js";
+import { WebService } from "../../src/web/service.js";
+import { webSettings } from "../../src/web/config.js";
+import { SafeHttp } from "../../src/web/http.js";
 
 const text = (result: Awaited<ReturnType<DockerSandbox["execute"]>>) => result.content
   .flatMap((part) => part.type === "text" ? [part.text] : []).join("\n");
@@ -21,6 +25,85 @@ async function fixture() {
   await writeFile(join(directory, ".env"), "ZUSE_API_KEY=must-not-be-imported");
   return directory;
 }
+
+test("batched repository imports survive checkpoint, restore and review above 32 MiB", { timeout: 180000 }, async () => {
+  const directory = await fixture();
+  const archive = join(directory, "snapshot.tar");
+  let sandbox: DockerSandbox | undefined;
+  try {
+    for (let i = 0; i < 3; i++) await writeFile(join(directory, i + ".bin"), Buffer.alloc(12 * 1024 ** 2, i));
+    sandbox = await DockerSandbox.create(directory);
+    await sandbox.checkpoint(archive);
+    await sandbox.dispose();
+    sandbox = await DockerSandbox.create(undefined, { archive });
+    assert.match(text(await sandbox.execute("exec_command", { cmd: "wc -c *.bin" })), /37748736 total/);
+    await sandbox.execute("write", { path: "change.txt", content: "new" });
+    const latest = join(directory, "latest.tar");
+    await sandbox.checkpoint(latest);
+    const review = await buildReview(archive, latest);
+    assert.deepEqual(review.files.map(file => file.path), ["change.txt"]);
+  } finally { await sandbox?.dispose(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test("shell gateway allows only approved GETs and keeps Docker offline", { timeout: 60000 }, async () => {
+  const sandbox = await DockerSandbox.create(undefined, { empty: true });
+  const calls: string[] = [];
+  const http = new SafeHttp([], async () => [{ address: "8.8.8.8", family: 4 }], async url => {
+    calls.push(url.href);
+    return { status: 200, headers: {}, body: "", bytes: Buffer.from([0, 255, 42]) };
+  });
+  const web = new WebService(webSettings({ ZUSE_SANDBOX_HTTPS_HOSTS: "docs.example" }), http);
+  try {
+    const tools = sandbox.toolDefinitions({ hosts: web.settings.sandboxHosts, get: web.sandboxGet.bind(web) });
+    const exec = tools.find(tool => tool.name === "exec_command")!;
+    const result = await exec.execute("test", { cmd: `
+      set -eu
+      test "$(curl -fsS https://docs.example/test | base64)" = AP8q
+      test "$(curl -s -o /dev/null -w '%{http_code}' -X POST https://docs.example/test)" = 405
+      test "$(curl -s -o /dev/null -w '%{http_connect}' https://bad.example/ || true)" = 403
+      test "$(curl -s -o /dev/null -w '%{http_connect}' https://docs.example:8443/ || true)" = 403
+      node --input-type=module -e '
+      import assert from "node:assert/strict";
+      const get = (path, method = "GET") => fetch(process.env.ZUSE_HTTPS + "/" + path, { method });
+      assert.equal((await get("docs.example/test", "POST")).status, 405);
+      assert.equal((await get("bad.example/test")).status, 403);
+      assert.equal((await get("169.254.169.254/latest")).status, 403);
+      const res = await get("docs.example/test");
+      assert.deepEqual([...new Uint8Array(await res.arrayBuffer())], [0,255,42]);
+    '` }, undefined, undefined, null!);
+    assert.deepEqual(result.details, { exit_code: 0 }, text(result));
+    assert.deepEqual(calls, ["https://docs.example/test", "https://docs.example/test"]);
+    assert.equal((await dockerCommand(["inspect", "--format", "{{.HostConfig.NetworkMode}}", sandbox.name])).trim(), "none");
+    const offline = await sandbox.execute("exec_command", { cmd: 'test -z "$ZUSE_HTTPS$HTTPS_PROXY$https_proxy"' });
+    assert.deepEqual(offline.details, { exit_code: 0 });
+  } finally { await sandbox.dispose(); }
+});
+
+test("preinstalled toolchains run offline in the coding sandbox", { timeout: 90000 }, async () => {
+  const sandbox = await DockerSandbox.create(undefined, { empty: true });
+  try {
+    const result = await sandbox.execute("exec_command", { yield_time_ms: 60000, cmd: `
+      set -eu
+      node -e 'console.log("node")'
+      python3 -c 'print("python")'
+      echo 'int main(void) { return 0; }' > main.c
+      gcc main.c -o c-app
+      ./c-app
+      g++ main.c -o cpp-app
+      ./cpp-app
+      echo 'class Main { public static void main(String[] args) { System.out.println("java"); } }' > Main.java
+      javac Main.java
+      java Main
+      cargo new --vcs none rust_app
+      cargo run --offline --manifest-path rust_app/Cargo.toml
+      dotnet new console -o cs_app --no-restore
+      dotnet run --project cs_app
+      echo 'package main; import "fmt"; func main() { fmt.Println("go") }' > main.go
+      go run main.go
+    ` });
+    assert.deepEqual(result.details, { exit_code: 0 }, text(result));
+  } finally { await sandbox.dispose(); }
+});
 
 test("shell sessions yield, poll only new output, support stdin and stop independently", { timeout: 90000 }, async () => {
   const directory = await fixture();
@@ -120,8 +203,8 @@ test("Pi tools act on independent Docker copies with resource and credential bou
     assert.equal(info.Config.User, "1000:1000");
     assert.equal(info.HostConfig.ReadonlyRootfs, true);
     assert.equal(info.HostConfig.NetworkMode, "none");
-    assert.equal(info.HostConfig.Memory, 3 * 1024 * 1024 * 1024);
-    assert.equal(info.HostConfig.MemorySwap, 3 * 1024 * 1024 * 1024);
+    assert.equal(info.HostConfig.Memory, 4 * 1024 ** 3);
+    assert.equal(info.HostConfig.MemorySwap, 4 * 1024 ** 3);
     assert.equal(info.HostConfig.NanoCpus, 2e9);
     assert.equal(info.HostConfig.PidsLimit, 256);
     assert.deepEqual(info.HostConfig.CapDrop, ["ALL"]);
@@ -143,7 +226,7 @@ test("Pi tools act on independent Docker copies with resource and credential bou
     assert.match(text(await first.execute("exec_command", { cmd: "test ! -f .env && test ! -S /var/run/docker.sock && test -z \"$ZUSE_API_KEY\" && echo isolated" })), /isolated/);
     assert.match(text(await first.execute("exec_command", { cmd: "touch /opt/host-write" })), /Read-only file system|Permission denied/);
     assert.match(text(await first.execute("exec_command", {
-      cmd: "dd if=/dev/zero of=/workspace/limit.bin bs=1M count=530 status=none; code=$?; rm -f /workspace/limit.bin; exit $code",
+      cmd: "dd if=/dev/zero of=/workspace/limit.bin bs=1M count=1025 status=none; code=$?; rm -f /workspace/limit.bin; exit $code",
     })), /No space left on device/);
     const names = sandboxes.map((sandbox) => sandbox.name);
     await Promise.all(sandboxes.map((sandbox) => sandbox.dispose()));
