@@ -60,13 +60,13 @@ dependencies and npm workspaces are not supported by this first provisioner.
 Dependencies and `.next` caches use disposable volumes rather than source
 checkpoint space. They are excluded from saves/restores, including old checkpoints
 containing partial installs. Source files, package-lock.json and conversation
-remain durable. After restore, call `installDependencies` again before build/test.
-The image tag is `zuse-tools:pi-1.8.0-browser1`. `npm start` builds it if absent.
+remain durable. After restore, check the [session cache](../README.md#worker-sandbox-lifecycle) before using `installDependencies`.
+The image tag is `zuse-tools:pi-1.8.0-session2`. `npm start` builds it if absent.
 Coding containers have 2 CPUs, 3 GiB RAM and a 512 MiB source tmpfs. The downloader
 has 4 GiB RAM, a 2 GiB workspace and 1 GiB temporary cache; installs are bounded to
 ten minutes and streamed dependency transfers to 2 GiB/three minutes. Cancellation
 removes the downloader and no host extraction occurs. Native rebuilds have a
-five-minute limit; normal coding commands still have no default deadline.
+five-minute limit; long commands return a session ID after the requested wait.
 
 Direct npm registry requests from Bash use offline mode and fail promptly even
 behind `tail`, with an explicit instruction to use the installer tool. They cannot

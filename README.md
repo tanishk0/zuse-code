@@ -64,7 +64,7 @@ The worker runs file and shell tools in Docker under `/workspace`. Each instruct
 For independent questions the parent can call `delegate` with up to
 `ZUSE_MAX_SUBAGENTS` tasks across the run (default 5). Each investigator starts
 with its own question and can only read, search and list workspace files.
-Model calls can overlap while Docker reads queue. Only the parent edits files
+Investigators can run model calls and read-only Docker tools concurrently. Only the parent edits files
 and saves checkpoints. The parent receives summaries, including any failures.
 
 Investigators use the same model, key and usage ledger. Each has a 15-tool-call
@@ -89,9 +89,13 @@ TAR, single-blob bundle and S3 history checkpoints readable.
 
 Each checkpoint pairs a workspace version with a conversation head. Pi entries
 are appended by their native IDs, with a separate rolling checksum for recovery. Restoring an older head and continuing creates a separate branch
-that shares the earlier entries. The worker captures the workspace after potentially
-mutating turns and skips identical uploads. A read-only run reuses the existing
-workspace and saves its new conversation position at the end.
+that shares the earlier entries. Messages are saved as they finish. The worker
+checkpoints before explicit writes, edits, dependency installs and asset downloads,
+and when a run completes, pauses for a question, fails, hits a limit or is cancelled.
+Unchanged files reuse the existing Git snapshot. Shell commands and live previews
+can modify files between checkpoints. A crash can lose those uncommitted changes.
+Warm resumes verify conversation history and reuse the matching container.
+Cold resumes reconstruct and verify the workspace archive.
 
 Docker transfers files as temporary, sorted GNU TAR archives with normalized
 modification times. The worker streams regular files into a bare Git tree and
@@ -103,7 +107,8 @@ session by default. Set `ZUSE_RETAINED_CHECKPOINTS` before starting the worker
 to change this, including for existing sessions. These are checkpoints, not
 messages. Older restore points can expire. The original import, current version,
 versions referenced by reviews or questions, and required Git ancestors stay
-available. New chains periodically restart from the first bundle to allow pruning.
+available. At ten bundles, Zuse shortens the chain to the earliest ancestor
+that still supplies all reused file blobs. Chains can stay longer when needed.
 
 The worker checks idle sessions for unreferenced uploads and abandoned quota
 reservations. It waits at least an hour from ledger registration before removing
@@ -146,11 +151,42 @@ executor directly using built-in type stripping.
 - `src/web/`, `src/tools/`, `src/interactions/`: trusted web access, Pi tool adapters and durable questions/answers.
 - `src/review/`, `src/publishing/`: immutable Git reviews, binary patches, explicit approvals and durable GitHub publication.
 - `compose.yaml`: local PostgreSQL, S3-compatible RustFS and Redis services with persistent volumes.
-- `docker/sandbox/executor.ts`: executes Pi's read/write/edit/bash/grep/find/ls implementations in Linux.
+- `docker/sandbox/executor.ts`: executes Pi file tools and the internal npm rebuild step in Linux.
 - `docker/sandbox/cleanup.ts`: terminates tool processes, including detached children, while preserving the container's idle PID 1.
 
-Remote tools execute sequentially. The sandbox cleans up shell processes after every
-command. If cleanup fails, Zuse disables the sandbox and attempts to terminate it.
+### Shell sessions
+
+`exec_command({ cmd: "npm run dev", yield_time_ms: 1000 })` runs Bash in
+`/workspace`. A finished command returns its exit code. A running command
+returns a session ID and keeps running. Use `tty: true` for terminal programs.
+The default wait is 10 seconds and the maximum wait per call is 60 seconds.
+
+Use `write_stdin({ session_id: 123, chars: "" })` to poll for new output
+or pass input such as `"yes\n"`. The default wait is one second. Send
+`"\u0003"` alone to terminate that session or `"\u0004"` for EOF.
+Each response keeps the last 16,000 characters of new output. Poll to
+collect the final exit code and release the slot. Up to three sessions
+can remain open. Use a foreground command without `&` to keep a server
+running. Reinstalling dependencies stops shell sessions and the preview.
+
+### Worker sandbox lifecycle
+
+Successful runs freeze managed processes between instructions. A follow-up
+on the same worker can resume them when the checkpoint still matches.
+Maintenance runs about every 30 seconds and keeps at most two idle containers
+warm per execution host after each sweep. After 10 idle minutes the worker
+stops the container. The next instruction restores source from its checkpoint.
+After 24 hours the container is removed. The session's Docker dependency volume
+expires after seven idle days. A checkpoint mismatch, unsuccessful run or
+change to root npm inputs without a successful reinstall invalidates reuse.
+Shutdown stops idle containers. A different worker can restore files but
+cannot inherit running processes. Idle cleanup requires a running worker.
+Docker volume usage is separate from the object storage quota.
+
+For optional binary downloads set `ZUSE_ASSET_HOSTS` on the worker to
+comma-separated exact hostnames. The metered `downloadAsset` tool accepts
+public HTTPS on those hosts, checks each redirect and creates a new file
+in the workspace root. The shell remains offline.
 
 ### Browser previews
 
@@ -163,7 +199,7 @@ Use `browser_snapshot` to get element references, then `browser_interact` to cli
 fill, press keys or scroll. `browser_console` reports recent messages and page errors.
 `browser_screenshot` sends a 1024 × 720 JPEG to the vision model on the next turn.
 Saved transcripts keep the text summary only. Checkpoints pause and resume the
-preview. File, shell and dependency tools close it, so reopen it after edits.
+preview. File edits and ordinary commands preserve the page. Hot reload depends on the development server.
 Harbor evals continue to use the original seven file and shell tools.
 
 The adapter exposes partial tool output. Tool failures go back to Pi for correction.
@@ -177,9 +213,9 @@ A completed run means execution ended; it does not guarantee a solved task.
 | RAM / RAM+swap | 3 GiB / 3 GiB for coding; 4 GiB for dependency provisioning; 512 MiB for import/review |
 | Processes | 256 |
 | Writable source workspace | 512 MiB tmpfs for coding, owned by UID 1000 |
-| Dependencies / Next build cache | Separate disposable Docker volumes, removed with the container |
+| Dependencies / Next build cache | Session dependency volume and container-local Next cache |
 | Temporary files | 64 MiB tmpfs |
-| Tool duration | Browser calls default to 35 seconds. Shell commands support explicit timeouts and Stop. |
+| Tool duration | Browser calls default to 35 seconds. Shell calls yield after a bounded wait and support Stop. |
 | Run duration | No active-run deadline or hourly/daily compute-time quota |
 | Tool transport output | 2 MiB per call |
 | Imported workspace | 2 MiB/file, 32 MiB total, 5,000 files |
@@ -203,8 +239,7 @@ registries, arbitrary URL/Git/file dependencies and npm workspaces are rejected.
 
 Node, Bash, Git, ripgrep, fd, Python, Make and C++ build tools are preinstalled.
 `node_modules` and `.next` are excluded from checkpoint saves/restores; source,
-lockfiles and conversation remain durable. After a fresh restore, the agent
-re-provisions dependencies from the saved lockfile before building/testing.
+lockfiles and conversation remain durable. After a restore, check for cached dependencies before provisioning from the saved lockfile.
 Direct npm registry requests from Bash still fail promptly in offline mode and
 point the agent to `installDependencies`. Repeated
 identical tool failures stop with an explicit recoverable error after three attempts;
