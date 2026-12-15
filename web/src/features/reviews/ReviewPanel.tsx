@@ -237,7 +237,7 @@ export function ReviewPanel({
                 }
                 onClick={() => {
                   setPreparing(true);
-                  setBody(review.summary);
+                  setBody(source.issueNumber ? `${review.summary}\n\nFixes #${source.issueNumber}` : review.summary);
                 }}
               >
                 {publications.some((p) => p.pr_url)

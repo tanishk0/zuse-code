@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { allPages, api } from "../../../lib/api";
 import type { Installation, Repo, Session, User } from "../../../types";
 
+type Issue = { number: number; title: string };
+
 function repositoryName(raw: string) {
   const value = raw
     .trim()
@@ -38,6 +40,11 @@ export function useNewSession(
   const isPublic = installation === "",
     name = isPublic ? publicRepo : repo;
   const branchRequest = useRef<AbortController | null>(null);
+  const issueRequest = useRef<AbortController | null>(null);
+  const [issues, setIssues] = useState<Issue[]>([]);
+  const [issue, setIssue] = useState<Issue>();
+  const [nextPage, setNextPage] = useState<number | null>(1);
+  const [loadingIssues, setLoadingIssues] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     void (async () => {
@@ -130,8 +137,36 @@ export function useNewSession(
     setBranch("");
     setLoadingBranches(false);
     setError("");
-    return () => branchRequest.current?.abort();
+    setIssue(undefined);
+    setIssues([]);
+    setNextPage(1);
+    setLoadingIssues(false);
+    return () => {
+      branchRequest.current?.abort();
+      issueRequest.current?.abort();
+    };
   }, [installation, name]);
+  async function loadIssues() {
+    if (!nextPage || loadingIssues) return;
+    const controller = new AbortController();
+    issueRequest.current = controller;
+    setLoadingIssues(true);
+    setError("");
+    try {
+      const params = new URLSearchParams({ fullName: repositoryName(name), page: String(nextPage) });
+      if (installation) params.set("installationId", installation);
+      const result = await api<{ issues: Issue[]; nextPage: number | null }>(
+        `/github/issues?${params}`, "GET", undefined, controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      setIssues(old => [...new Map([...old, ...result.issues].map(i => [i.number, i])).values()]);
+      setNextPage(result.nextPage);
+    } catch (e) {
+      if (!controller.signal.aborted) setError((e as Error).message);
+    } finally {
+      if (!controller.signal.aborted) setLoadingIssues(false);
+    }
+  }
   async function loadBranches() {
     branchRequest.current?.abort();
     const controller = new AbortController();
@@ -176,8 +211,9 @@ export function useNewSession(
         throw new Error(
           "Load branches for the selected repository before starting.",
         );
-      const title = instruction.trim().slice(0, 90) || "New session";
-      const session = await api<Session>("/sessions", "POST", {
+      const task = instruction.trim() || (issue ? `Fix GitHub issue #${issue.number} and test the change.` : "");
+      const title = (issue ? `#${issue.number} ${issue.title}` : task).slice(0, 90) || "New session";
+      const { issueContext, ...session } = await api<Session & { issueContext?: string }>("/sessions", "POST", {
         title,
         ...(user.development
           ? { workspace }
@@ -185,13 +221,15 @@ export function useNewSession(
               repository: {
                 fullName: repositoryName(name),
                 branch,
+                ...(issue && { issueNumber: issue.number }),
                 ...(installation
                   ? { installationId: Number(installation) }
                   : {}),
               },
             }),
       });
-      created(session, instruction.trim(), draft.images);
+      const prompt = issueContext ? (task + "\n\n" + issueContext).slice(0, 32000) : task;
+      created(session, prompt, draft.images);
     } catch (e) {
       setError((e as Error).message);
       setBusy(false);
@@ -226,6 +264,7 @@ export function useNewSession(
     isPublic,
     name,
     loadBranches,
+    issues, issue, setIssue, nextPage, loadingIssues, loadIssues,
     submit,
   };
 }

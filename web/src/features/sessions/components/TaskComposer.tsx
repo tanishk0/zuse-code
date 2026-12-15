@@ -27,7 +27,7 @@ export function TaskComposer({
       <textarea
         onPaste={draft.onPaste}
         aria-label="Task instruction"
-        placeholder="Describe what you want to do…"
+        placeholder={form.issue ? "Add optional instructions for this issue…" : "Describe what you want to do…"}
         rows={4}
         maxLength={32000}
         value={instruction}
@@ -55,7 +55,7 @@ export function TaskComposer({
         </label>
         <button
           className="primary start-task"
-          aria-label={busy ? "Preparing workspace…" : "Start session"}
+          aria-label={busy ? "Preparing workspace…" : form.issue ? "Fix with Zuse" : "Start session"}
           aria-busy={busy}
           disabled={
             busy ||
@@ -65,7 +65,7 @@ export function TaskComposer({
           }
           type="submit"
         >
-          <StableLabel idle="Start" busy="Starting…" loading={busy} />
+          <StableLabel idle={form.issue ? "Fix with Zuse" : "Start"} busy="Starting…" loading={busy} />
           <Icon name="arrow-right" size={17} />
         </button>
       </div>

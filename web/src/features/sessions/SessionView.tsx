@@ -124,6 +124,10 @@ export function SessionView({
               {session.repository?.fullName ?? session.workspace_ref}{" "}
               <span className="separator">/</span>{" "}
               {session.repository?.baseBranch ?? "workspace"}
+              {session.repository?.issueNumber && (
+                <a href={`https://github.com/${session.repository.fullName}/issues/${session.repository.issueNumber}`}
+                  target="_blank" rel="noreferrer"> #{session.repository.issueNumber}</a>
+              )}
             </span>
           </div>
           <button

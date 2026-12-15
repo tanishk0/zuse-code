@@ -106,12 +106,21 @@ export function createApp(service: SessionService, identities: ReadonlyMap<strin
     return service.github.branches(owner(request), { fullName: request.query.fullName,
       ...(request.query.installationId ? { installationId: Number(request.query.installationId) } : {}) }, Number(request.query.page ?? 1));
   });
-  app.post<{ Body: { workspace?: string; repository?: { fullName: string; installationId?: number; branch?: string }; title?: string } }>("/sessions", { schema: { body: {
+  app.get<{ Querystring: { fullName: string; installationId?: string; page?: string } }>("/github/issues", { schema: { querystring: {
+    type: "object", required: ["fullName"], additionalProperties: false,
+    properties: { fullName: { type: "string", maxLength: 140 }, installationId, page },
+  } } }, async (request) => {
+    if (!service.github) throw new HttpError(503, "GitHub integration is not configured.");
+    return service.github.issues(owner(request), { fullName: request.query.fullName,
+      ...(request.query.installationId ? { installationId: Number(request.query.installationId) } : {}) }, Number(request.query.page ?? 1));
+  });
+  app.post<{ Body: { workspace?: string; repository?: { fullName: string; installationId?: number; branch?: string; issueNumber?: number }; title?: string } }>("/sessions", { schema: { body: {
     type: "object", additionalProperties: false, oneOf: [{ required: ["workspace"], not: { required: ["repository"] } }, { required: ["repository"], not: { required: ["workspace"] } }],
     properties: { workspace: { type: "string", minLength: 1, maxLength: 64 }, title: { type: "string", minLength: 1, maxLength: 200, pattern: "\\S" },
       repository: { type: "object", required: ["fullName"], additionalProperties: false, properties: {
         fullName: { type: "string", minLength: 3, maxLength: 140 }, installationId: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
         branch: { type: "string", minLength: 1, maxLength: 200 },
+        issueNumber: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
       } },
     },
   } } }, async (request, reply) => reply.code(201).send(request.body.repository

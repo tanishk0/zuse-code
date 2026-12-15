@@ -70,6 +70,16 @@ test("GitHub login, permission intersection, session isolation and revoked queue
       return respond({ token: "installation-only-secret", permissions: { contents: "read" }, expires_at: new Date(Date.now() + 3600000).toISOString() });
     }
     if (url.pathname === "/repos/acme/shared") return respond(shared);
+    const issue = { number: 42, title: "Parser bug", state: "open", body: "Empty inputs fail", comments: 1 };
+    if (url.pathname.startsWith("/repos/acme/shared/issues")) {
+      assert.equal(token, "Bearer user-alpha-refreshed");
+      if (url.pathname.endsWith("/comments")) return respond([{ user: { login: "dev" }, body: "Repro in parser.ts" }]);
+      if (url.pathname.endsWith("/42")) return respond(issue);
+      const pr = { ...issue, number: 43, pull_request: {} };
+      if (url.pathname.endsWith("/43")) return respond(pr);
+      assert.equal(url.searchParams.get("state"), "open");
+      return respond([issue, pr]);
+    }
     if (url.pathname === "/repos/acme/restricted") return respond({ ...shared, id: 2000, full_name: "acme/restricted" });
     if (url.pathname === "/repos/someone/public") return token ? respond({}, 404) : respond(publicRepo);
     if (/\/repos\/(acme\/shared|someone\/public)\/branches$/.test(url.pathname)) return respond([{ name: "main", commit: { sha } }]);
@@ -126,14 +136,24 @@ test("GitHub login, permission intersection, session isolation and revoked queue
     assert.equal((await app.inject({ url: "/github/installations/111/repositories", headers: alpha.headers })).json().repositories[0].canPush, false);
     assert.equal((await app.inject({ url: "/github/branches?fullName=acme%2Fshared&installationId=111", headers: alpha.headers })).json().branches[0].name, "main");
     const payload = { repository: { fullName: "acme/shared", installationId: 111, branch: "main" } };
+    const issues = "/github/issues?fullName=acme%2Fshared&installationId=111";
+    assert.deepEqual((await app.inject({ url: issues, headers: alpha.headers })).json().issues, [{ number: 42, title: "Parser bug" }]);
+    assert.equal((await app.inject({ url: issues.replace("shared", "restricted"), headers: alpha.headers })).statusCode, 403);
+    assert.equal((await app.inject({ method: "POST", url: "/sessions", headers: alpha.headers,
+      payload: { repository: { ...payload.repository, issueNumber: 43 } } })).statusCode, 409);
     assert.equal((await app.inject({ method: "POST", url: "/sessions", headers: { cookie: alpha.cookie, origin: "https://evil.test" }, payload })).statusCode, 403);
     assert.equal((await app.inject({ method: "POST", url: "/sessions", headers: alpha.headers, payload: { repository: { fullName: "https://evil.test/repo" } } })).statusCode, 400);
     assert.equal((await app.inject({ method: "POST", url: "/sessions", headers: alpha.headers, payload: { repository: { fullName: "acme/restricted", installationId: 111 } } })).statusCode, 403);
     assert.equal(imports.length, 0);
     for (const identity of [alpha, beta]) {
-      const created = await app.inject({ method: "POST", url: "/sessions", headers: identity.headers, payload });
+      const created = await app.inject({ method: "POST", url: "/sessions", headers: identity.headers,
+        payload: identity === alpha ? { repository: { ...payload.repository, issueNumber: 42 } } : payload });
       assert.equal(created.statusCode, 201, created.body); const row = created.json(); sessions.push(row.id);
       assert.equal(row.repository.repoId, 1000); assert.equal(row.repository.taskBranch, `zuse/${row.id}`);
+      assert.equal(row.repository.issueNumber, identity === alpha ? 42 : undefined);
+      if (identity === alpha) assert.match(row.issueContext, /untrusted.*Empty inputs fail.*Repro in parser.ts/s);
+      else assert.equal(row.issueContext, undefined);
+      assert.deepEqual(await service.history(identity.owner, row.id), []);
       assert.doesNotMatch(created.body, /installation-only-secret|user-alpha|refresh-alpha/);
     }
     assert.deepEqual(imports.map((item) => item.token), ["installation-only-secret", "installation-only-secret"]);

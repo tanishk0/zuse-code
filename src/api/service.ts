@@ -38,10 +38,11 @@ export class SessionService {
   async createRepository(owner: string, selection: RepositorySelection, title: string) {
     if (this.closing) throw new HttpError(503, "Server is shutting down.");
     if (!this.github) throw new HttpError(503, "GitHub integration is not configured.");
-    const { source, token } = await this.github.select(owner, selection);
+    const { source, token, issueContext } = await this.github.select(owner, selection);
     const row = await this.repository.create(owner, `github:${source.fullName}`, title, this.model, source);
-    return this.initialize(owner, row.id, () => withRepositoryArchive(row.repository as RepositorySource, token,
+    const session = await this.initialize(owner, row.id, () => withRepositoryArchive(row.repository as RepositorySource, token,
       (archive) => DockerSandbox.create(undefined, { sessionId: row.id, archive }), this.importer));
+    return issueContext ? { ...session, issueContext } : session;
   }
   private async initialize(owner: string, id: string, provision: () => Promise<DockerSandbox>) {
     let store: PostgresSessionStore | undefined;

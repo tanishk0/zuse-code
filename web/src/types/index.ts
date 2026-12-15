@@ -5,6 +5,7 @@ export interface User {
   github?: { login: string };
 }
 export interface Source {
+  issueNumber?: number;
   fullName: string;
   baseBranch: string;
   taskBranch: string;

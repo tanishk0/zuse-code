@@ -20,7 +20,11 @@ without it, but real login and private cloning require these steps:
 3. Grant **Repository permissions → Contents: Read-only**. Metadata read access
    is automatic. No email, organization-membership or write permissions are
    needed for this phase. Choose installation on any account if you want other
-   users/organizations to install it.
+   users/organizations to install it. For private issue selection also grant
+   **Issues → Read-only** and approve the change on existing installations.
+   After loading branches, choose an open issue and select **Fix with Zuse**.
+   The first task includes the issue description and up to ten comments as
+   untrusted context. The editable PR description includes `Fixes #number`.
 4. Record the App ID and client ID, generate a client secret, and generate/download
    an App private key. Keep the PEM outside the repository. Never paste secrets
    into code or Git. PEM files are also ignored as a precaution.

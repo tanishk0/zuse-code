@@ -11,6 +11,7 @@ async function fixture(
     question?: boolean;
     empty?: boolean;
     development?: boolean;
+    issueNumber?: number;
   } = {},
 ) {
   const session = {
@@ -21,6 +22,7 @@ async function fixture(
       baseBranch: "main",
       taskBranch: `zuse/${sid}`,
       installationId: 7,
+      issueNumber: options.issueNumber,
     },
     workspace_ref: "fixture",
     model_config: { model: "coding-model" },
@@ -166,6 +168,8 @@ async function fixture(
           ],
           nextPage: null,
         };
+      else if (path === "/github/issues")
+        data = { issues: [{ number: 42, title: "Parser bug" }], nextPage: null };
       else if (path === "/github/branches")
         data = {
           branches: [{ name: "main" }, { name: "develop" }],
@@ -174,7 +178,7 @@ async function fixture(
       else if (path === "/sessions" && method === "POST") {
         state.creates.push(body());
         state.sessions = [session];
-        data = session;
+        data = options.issueNumber ? { ...session, issueContext: "Parser fails on empty input" } : session;
       } else if (path === "/sessions") data = state.sessions;
       else if (path === `/sessions/${sid}` && method === "PATCH") {
         session.title = body().title;
@@ -299,6 +303,28 @@ test("repository selection creates the correct independent session and starts th
   await expect(
     page.getByRole("heading", { name: "Fix the parser edge case" }),
   ).toBeVisible();
+});
+test("GitHub issue selection starts a fix without a typed prompt", async ({ page }) => {
+  const state = await fixture(page, { empty: true, issueNumber: 42 });
+  await page.goto("/");
+  await page.getByLabel("GitHub connection").selectOption("7");
+  await page.getByRole("combobox", { name: "Repository", exact: true }).selectOption("tanis/zuse-code");
+  await page.getByRole("button", { name: "Load branches" }).click();
+  await page.getByRole("button", { name: "Choose GitHub issue" }).click();
+  await page.getByRole("combobox", { name: "GitHub issue", exact: true }).selectOption("42");
+  await page.getByRole("button", { name: "Fix with Zuse" }).click();
+  await expect(page.getByRole("link", { name: "#42" })).toHaveAttribute("href", "https://github.com/tanis/zuse-code/issues/42");
+  expect(state.creates[0]).toMatchObject({ repository: { issueNumber: 42 } });
+  await expect.poll(() => state.runs[0]?.instruction).toMatch(/Fix GitHub issue #42.*\n\nParser fails on empty input/);
+});
+test("linked issue appears in the editable PR draft", async ({ page }) => {
+  const state = await fixture(page, { issueNumber: 42 });
+  await page.goto(`/chat/${sid}`);
+  await page.getByRole("button", { name: "Review", exact: true }).click();
+  await page.getByRole("button", { name: "Generate review" }).click();
+  await page.getByRole("button", { name: "Prepare pull request" }).click();
+  await expect(page.getByLabel("Description")).toHaveValue(/Fixes #42$/);
+  expect(state.publications).toHaveLength(0);
 });
 test("switching to public while repositories load releases the branch button", async ({ page }) => {
   await fixture(page, { empty: true });

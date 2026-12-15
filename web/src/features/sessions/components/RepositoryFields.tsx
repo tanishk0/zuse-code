@@ -145,6 +145,31 @@ export function RepositoryFields({
             </select>
             <Icon name="chevron-down" size={18} />
           </label>
+          {branch && (
+            <div className="repository-row">
+              {form.issues.length > 0 && (
+                <label className="source-control grow">
+                  <span className="sr-only">GitHub issue</span>
+                  <Icon name="github" size={19} />
+                  <select value={form.issue?.number ?? ""} onChange={e =>
+                    form.setIssue(form.issues.find(i => i.number === Number(e.target.value)))
+                  }>
+                    <option value="">No linked issue</option>
+                    {form.issues.map(i => (
+                      <option key={i.number} value={i.number}>#{i.number} {i.title}</option>
+                    ))}
+                  </select>
+                  <Icon name="chevron-down" size={18} />
+                </label>
+              )}
+              {form.nextPage ? (
+                <button type="button" className="quiet" disabled={form.loadingIssues}
+                  onClick={() => void form.loadIssues()}>
+                  {form.loadingIssues ? "Loading issues…" : form.nextPage === 1 ? "Choose GitHub issue" : "More issues"}
+                </button>
+              ) : !form.issues.length && <span className="muted small">No open issues</span>}
+            </div>
+          )}
         </>
       )}
     </fieldset>
