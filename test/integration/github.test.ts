@@ -17,6 +17,7 @@ import { GitHubRepositories } from "../../src/github/repositories.js";
 import { decrypt, encrypt, hash } from "../../src/github/crypto.js";
 import { DockerSandbox } from "../../src/sandbox/docker.js";
 import { PostgresSessionStore } from "../../src/sessions/postgres-store.js";
+import { sweepSandboxes } from "../../src/sandbox/cache.js";
 import { AgentWorker } from "../../src/jobs/worker.js";
 import { jobSettings } from "../../src/jobs/config.js";
 import { RunQueue } from "../../src/jobs/queue.js";
@@ -81,7 +82,7 @@ test("GitHub login, permission intersection, session isolation and revoked queue
     imports.push({ token, id: source.repoId });
     const sandbox = await DockerSandbox.create(workspace);
     try {
-      await sandbox.execute("bash", { command: `git init -q; git config user.name Zuse; git config user.email test@zuse.invalid; git add .; git commit -qm baseline; git checkout -qb ${source.taskBranch}` });
+      await sandbox.execute("exec_command", { cmd: `git init -q; git config user.name Zuse; git config user.email test@zuse.invalid; git add .; git commit -qm baseline; git checkout -qb ${source.taskBranch}` });
       await sandbox.checkpoint(file);
     } finally { await sandbox.dispose(); }
   };
@@ -142,7 +143,7 @@ test("GitHub login, permission intersection, session isolation and revoked queue
     try {
       const saved = await loaded.committed(), sandbox = await DockerSandbox.create(undefined, { archive: saved.archive });
       try {
-        const result = await sandbox.execute("bash", { command: "git branch --show-current; git status --porcelain; cat README.md; env; cat .git/config" });
+        const result = await sandbox.execute("exec_command", { cmd: "git branch --show-current; git status --porcelain; cat README.md; env; cat .git/config" });
         assert.match(JSON.stringify(result), /independent repository contents/);
         assert.doesNotMatch(JSON.stringify(result), /installation-only-secret|test-client-secret|refresh-alpha/);
       } finally { await sandbox.dispose(); }
@@ -167,6 +168,8 @@ test("GitHub login, permission intersection, session isolation and revoked queue
     assert.equal((await app.inject({ url: "/auth/me", headers: beta.headers })).statusCode, 401);
   } finally {
     await app.close(); await worker.close();
+    await pool.query("UPDATE sandbox_cache SET idle_since=now()-interval '8 days'");
+    await sweepSandboxes(pool, job.executionHost);
     const broker = new RunQueue(repository, job); await broker.queue.obliterate({ force: true }); await broker.close();
     for (const id of sessions) await objects.removeSession(id);
     await objects.client.send(new DeleteBucketCommand({ Bucket: storage.bucket })).catch(() => {}); objects.close();

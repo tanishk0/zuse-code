@@ -17,6 +17,7 @@ import { Repository } from "../../src/db/repository.js";
 import { ObjectStorage } from "../../src/storage/s3.js";
 import { PostgresSessionStore } from "../../src/sessions/postgres-store.js";
 import type { AgentConfig } from "../../src/config.js";
+import { sweepSandboxes } from "../../src/sandbox/cache.js";
 import { AgentWorker } from "../../src/jobs/worker.js";
 import { jobSettings } from "../../src/jobs/config.js";
 import { inventoryStorage } from "../../src/quotas/inventory.js";
@@ -76,7 +77,7 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
   const sessionIds: string[] = [];
   try {
     await migrate(pool); await migrate(pool); await objects.initialize();
-    assert.equal((await pool.query("SELECT count(*) FROM schema_migrations")).rows[0].count, "12");
+    assert.equal((await pool.query("SELECT count(*) FROM schema_migrations")).rows[0].count, "13");
     await repository.user(owner); await repository.user(other);
     await worker.start();
     assert.equal((await app.inject({ url: "/sessions" })).statusCode, 401);
@@ -187,7 +188,7 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
     await assert.rejects(disconnected.save());
     await disconnected.close();
     // Cancellation issued to another API instance reaches the runner through PostgreSQL.
-    responses.push((res) => reply(res, { name: "bash", args: { command: "echo cancellation-ready; sleep 30" } }));
+    responses.push((res) => reply(res, { name: "exec_command", args: { cmd: "echo cancellation-ready; sleep 30" } }));
     const pending = await app.inject({ method: "POST", url: `/sessions/${id}/runs`, headers, payload: { instruction: "Run the waiting command." } });
     assert.equal(pending.statusCode, 202, pending.body);
     const pendingId = pending.json().run_id as string;
@@ -264,6 +265,8 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
   } finally {
     await app.close();
     await worker.close();
+    await pool.query("UPDATE sandbox_cache SET idle_since=now()-interval '8 days'");
+    await sweepSandboxes(pool, settings.executionHost);
     const { Queue } = await import("bullmq");
     const cleanup = new Queue("runs", { prefix: settings.prefix, connection: { host: "127.0.0.1", port: 16379 } });
     await cleanup.obliterate({ force: true }); await cleanup.close();

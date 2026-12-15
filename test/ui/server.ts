@@ -13,6 +13,7 @@ import { SessionService } from "../../src/api/service.js";
 import { database, migrate } from "../../src/db/database.js";
 import { Repository } from "../../src/db/repository.js";
 import { ObjectStorage } from "../../src/storage/s3.js";
+import { sweepSandboxes } from "../../src/sandbox/cache.js";
 import { AgentWorker } from "../../src/jobs/worker.js";
 import { jobSettings } from "../../src/jobs/config.js";
 const token = "ui-fixture-token-".repeat(3),
@@ -87,8 +88,8 @@ const modelServer = createServer(async (req, res) => {
       break;
     case 1:
       reply(res, {
-        name: "bash",
-        args: { command: "node --test proof.test.mjs" },
+        name: "exec_command",
+        args: { cmd: "node --test proof.test.mjs" },
       });
       break;
     case 2:
@@ -146,6 +147,8 @@ async function stop() {
     }
   }
   await worker.close();
+  await pool.query("UPDATE sandbox_cache SET idle_since=now()-interval '8 days'");
+  await sweepSandboxes(pool, settings.executionHost);
   for (const session of await repository.sessions(owner)) {
     await service.remove(owner, session.id);
   }

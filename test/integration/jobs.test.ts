@@ -16,6 +16,8 @@ import { SessionService } from "../../src/api/service.js";
 import { database, migrate } from "../../src/db/database.js";
 import { Repository } from "../../src/db/repository.js";
 import { ObjectStorage } from "../../src/storage/s3.js";
+import { sweepSandboxes } from "../../src/sandbox/cache.js";
+import { dockerCommand } from "../../src/sandbox/process.js";
 import { DockerSandbox } from "../../src/sandbox/docker.js";
 import { PostgresSessionStore } from "../../src/sessions/postgres-store.js";
 import { jobSettings } from "../../src/jobs/config.js";
@@ -76,6 +78,8 @@ async function harness() {
   return { url: url.href, root, received, storage, model, settings, repository, objects, owner, service, app, responses, workers, ids,
     requests: () => requests, session, startWorker, terminal, async close() {
       await app.close(); for (const worker of workers) await worker.close();
+      await pool.query("UPDATE sandbox_cache SET idle_since=now()-interval '8 days'");
+      await sweepSandboxes(pool, settings.executionHost);
       const broker = new RunQueue(repository, settings); await broker.queue.obliterate({ force: true }); await broker.close();
       for (const id of ids) {
         const runs = await pool.query("SELECT lease_token FROM runs WHERE session_id=$1 AND lease_token IS NOT NULL", [id]);
@@ -87,6 +91,53 @@ async function harness() {
       await pool.end(); await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.end(); await rm(root, { recursive: true, force: true });
     } };
 }
+
+test("warm processes and dependencies survive follow-ups, idle shutdown and cache expiry", { timeout: 180000 }, async () => {
+  const h = await harness();
+  try {
+    const id = await h.session();
+    await h.startWorker();
+    const run = async (name: string, args: object) => {
+      h.responses.push(res => reply(res, { name, args }), res => reply(res));
+      const row = await h.terminal(await h.service.start(h.owner, id, "Test " + name));
+      assert.equal(row.status, "completed", row.error);
+      return "zuse-session-" + id + "-" + row.lease_token;
+    };
+    const first = await run("exec_command", { cmd: "read line; echo received-$line", yield_time_ms: 200 });
+    const result = JSON.parse(h.received.at(-1)!.body).messages.at(-1).content;
+    const session_id = Number(JSON.stringify(result).match(/session_id\D+(\d+)/)?.[1]);
+    assert.ok(session_id);
+    const inspect = (name: string) => dockerCommand(["inspect", "--format", "{{.Id}}", name]);
+    const firstId = await inspect(first);
+    const second = await run("write_stdin", { session_id, chars: "followup\n" });
+    assert.equal(await inspect(second), firstId);
+    assert.match(h.received.at(-1)!.body, /received-followup/);
+    const third = await run("exec_command", { cmd: "echo retained-dependency >node_modules/proof; echo source >saved" });
+    const review = await h.service.reviews.create(h.owner, id);
+    assert.equal(review.verification.commands.length, 2);
+    assert.equal(review.verification.commands[0]!.command, "read line; echo received-$line");
+    assert.match(review.verification.commands[0]!.output, /received-followup/);
+    const age = async (hours: number) => {
+      await h.repository.pool.query("UPDATE sandbox_cache SET idle_since=now()-$1*interval '1 hour' WHERE session_id=$2", [hours, id]);
+      await sweepSandboxes(h.repository.pool, h.settings.executionHost);
+    };
+    await age(1);
+    assert.equal((await dockerCommand(["inspect", "--format", "{{.State.Status}}", third])).trim(), "exited");
+    const fourth = await run("exec_command", { cmd: "cat saved node_modules/proof" });
+    assert.equal(await inspect(fourth), firstId);
+    assert.match(JSON.stringify(JSON.parse(h.received.at(-1)!.body).messages.at(-1)), /source.*retained-dependency/);
+    await age(25);
+    await assert.rejects(inspect(fourth), /no such/i);
+    const fifth = await run("exec_command", { cmd: "cat saved node_modules/proof" });
+    assert.notEqual(await inspect(fifth), firstId);
+    assert.match(JSON.stringify(JSON.parse(h.received.at(-1)!.body).messages.at(-1)), /source.*retained-dependency/);
+    await run("write", { path: "package.json", content: "{}" });
+    await run("exec_command", { cmd: "test ! -e node_modules/proof && test -f package.json && echo invalidated" });
+    assert.match(JSON.stringify(JSON.parse(h.received.at(-1)!.body).messages.at(-1)), /invalidated/);
+    await age(169);
+    await assert.rejects(dockerCommand(["volume", "inspect", "zuse-session1-deps-" + id]), /no such/i);
+  } finally { await h.close(); }
+});
 
 test("accepted work survives API exit, failed broker publication and missing Redis jobs; duplicates never reexecute tools", { timeout: 150000 }, async () => {
   const h = await harness();
@@ -130,7 +181,7 @@ test("a killed worker is fenced and cleaned up without replaying its partial com
   try {
     const session = await h.session();
     const run = await h.service.start(h.owner, session, "Run one command.");
-    h.responses.push((res) => reply(res, { name: "bash", args: { command: "echo partial > /workspace/partial.txt; echo crash-ready; sleep 30" } }));
+    h.responses.push((res) => reply(res, { name: "exec_command", args: { cmd: "echo partial > /workspace/partial.txt; echo crash-ready; sleep 30" } }));
     child = fork(fileURLToPath(new URL("../support/job-worker.ts", import.meta.url)), [JSON.stringify({ url: h.url, storage: h.storage, settings: h.settings, model: h.model })],
       { execArgv: ["--import", "tsx"], stdio: ["ignore", "pipe", "pipe", "ipc"] });
     child.stdout?.resume(); let errors = ""; child.stderr?.on("data", (chunk: Buffer) => { errors += chunk.toString(); });
@@ -152,7 +203,7 @@ test("a killed worker is fenced and cleaned up without replaying its partial com
     await stale.close();
     assert.equal((await h.repository.session(session, h.owner)).checkpoint_id, checkpoint);
     assert.equal(await finishRun(h.repository, run, claimed.lease_token, "completed"), false);
-    h.responses.push((res) => reply(res, { name: "bash", args: { command: "test ! -f /workspace/partial.txt && echo restored-without-replay; sleep 2" } }), (res) => reply(res));
+    h.responses.push((res) => reply(res, { name: "exec_command", args: { cmd: "test ! -f /workspace/partial.txt && echo restored-without-replay; sleep 2" } }), (res) => reply(res));
     const followup = await h.service.start(h.owner, session, "Verify the restored checkpoint.");
     await until(async () => JSON.stringify(await h.repository.events(followup, h.owner)).includes("restored-without-replay") ? true : undefined);
     const fresh = await h.repository.run(followup, h.owner);
@@ -174,7 +225,7 @@ test("old saved timeouts cannot interrupt active work and no deadline is assigne
   const h = await harness();
   try {
     const session = await h.session(1000);
-    h.responses.push((res) => reply(res, { name: "bash", args: { command: "sleep 2; echo continued-with-current-deadline" } }), (res) => reply(res));
+    h.responses.push((res) => reply(res, { name: "exec_command", args: { cmd: "sleep 2; echo continued-with-current-deadline" } }), (res) => reply(res));
     const run = await h.service.start(h.owner, session, "Continue the saved task.");
     await h.startWorker();
     const completed = await h.terminal(run);
@@ -190,10 +241,10 @@ test("Stop cancels a quiet active command without relying on a run deadline", { 
   try {
     h.model.timeoutMs = 1;
     const session = await h.session(1);
-    h.responses.push((res) => reply(res, { name: "bash", args: { command: "echo deadline-ready; sleep 30" } }));
+    h.responses.push((res) => reply(res, { name: "exec_command", args: { cmd: "echo saved-before-stop > progress; echo deadline-ready; sleep 30" } }));
     const run = await h.service.start(h.owner, session, "Run the waiting command.");
     await h.startWorker();
-    await until(async () => (await h.repository.events(run, h.owner)).some((event) => event.type === "tool.started") ? true : undefined);
+    await until(async () => JSON.stringify(await h.repository.events(run, h.owner)).includes("deadline-ready") ? true : undefined);
     assert.equal((await h.repository.run(run, h.owner)).status, "running");
     await h.service.cancel(h.owner, run);
     const completed = await h.terminal(run);
@@ -202,6 +253,10 @@ test("Stop cancels a quiet active command without relying on a run deadline", { 
     assert.ok((await h.repository.events(run, h.owner)).some((event) => event.type === "tool.started"));
     const { dockerCommand } = await import("../../src/sandbox/process.js");
     await assert.rejects(dockerCommand(["inspect", `zuse-session-${session}-${completed.lease_token}`]), /no such/i);
+    h.responses.push(res => reply(res, { name: "read", args: { path: "progress" } }), res => reply(res));
+    const resumed = await h.service.start(h.owner, session, "Continue.");
+    assert.equal((await h.terminal(resumed)).status, "completed");
+    assert.match(JSON.stringify(await h.repository.events(resumed, h.owner)), /saved-before-stop/);
   } finally { await h.close(); }
 });
 
@@ -286,7 +341,7 @@ test("a model change continues an unfinished task without redoing committed work
     const service = new SessionService(h.repository, h.objects, () => current, new Map());
     await h.startWorker(() => current);
     h.responses.push(
-      (res) => reply(res, { name: "bash", args: { command: "printf 'completed-once\\n' >> step-one.txt" } }),
+      (res) => reply(res, { name: "exec_command", args: { cmd: "printf 'completed-once\\n' >> step-one.txt" } }),
       (res) => reply(res, { name: "read", args: { path: "missing-file.txt" } }),
       (res) => reply(res, { name: "read", args: { path: "missing-file.txt" } }),
       (res) => reply(res, { name: "read", args: { path: "missing-file.txt" } }),
@@ -298,8 +353,8 @@ test("a model change continues an unfinished task without redoing committed work
     assert.equal(h.requests(), 4, "the repeated failed reads must not request another model turn");
     current = { ...current, model: "replacement-model", apiKey: "replacement-key", baseUrl: current.baseUrl.replace("/v1", "/replacement/v1") };
     h.responses.push(
-      (res) => reply(res, { name: "bash", args: { command: "test $(wc -l < step-one.txt) -eq 1 && printf 'step-two-complete\\n' > step-two.txt && echo resumed-without-repeating-step-one" } }),
-      (res) => reply(res, { name: "bash", args: { command: "test $(wc -l < step-one.txt) -eq 1 && grep -q step-two-complete step-two.txt && echo both-steps-verified" } }),
+      (res) => reply(res, { name: "exec_command", args: { cmd: "test $(wc -l < step-one.txt) -eq 1 && printf 'step-two-complete\\n' > step-two.txt && echo resumed-without-repeating-step-one" } }),
+      (res) => reply(res, { name: "exec_command", args: { cmd: "test $(wc -l < step-one.txt) -eq 1 && grep -q step-two-complete step-two.txt && echo both-steps-verified" } }),
       (res) => reply(res),
     );
     const resumed = await service.start(h.owner, session, "Continue the unfinished task from where you stopped.");
