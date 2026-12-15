@@ -1,5 +1,6 @@
 // Creates owner-private immutable review artifacts, exports exact patches and reports recorded command evidence without inventing tests.
 import { randomUUID } from "node:crypto";
+import { reviewBytes } from "../../docker/sandbox/limits.js";
 import { parseSessionEntries, SessionManager } from "@earendil-works/pi-coding-agent";
 import { transaction } from "../db/database.js";
 import { HttpError, Repository } from "../db/repository.js";
@@ -63,7 +64,7 @@ export class ReviewService {
         ...(agentReport ? { agentReport } : {}),
         verification: { source: `checkpoint:${saved.checkpoint.id}`, commands: evidence.slice(-20), note: "Recorded shell results from this saved context. Tests were not rerun for the review; inspect command output rather than assuming the task is correct." } };
       const text = JSON.stringify(artifact), key = `sessions/${session}/reviews/${id}.json`, hash = digest(text);
-      if (Buffer.byteLength(text) > 32 * 1024 * 1024) throw new HttpError(413, "Review artifact exceeds 32 MiB.");
+      if (Buffer.byteLength(text) > reviewBytes) throw new HttpError(413, "Review artifact exceeds 64 MiB.");
       const revision = digest(canonical({ checkpoint: saved.checkpoint.id, artifact: hash, tree: artifact.treeSha }));
       await new Budgets(this.repository.pool).storage(store.client, session, key, Buffer.byteLength(text)); await this.objects.putText(key, text);
       await store.client.query("INSERT INTO reviews(id,session_id,checkpoint_id,artifact_key,artifact_hash,revision,tree_sha,base_sha) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",

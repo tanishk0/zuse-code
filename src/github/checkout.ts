@@ -14,12 +14,13 @@ export const importRepository: ImportRepository = async (source, token, destinat
     try {
       await dockerCommand(["exec", "-i", importer.name, "node", "/opt/zuse-tools/github-import.ts"], {
         input: JSON.stringify({ operation: "clone", fullName: source.fullName, branch: source.baseBranch, sha: source.baseSha, token }),
-        timeoutMs: 60000, maxBytes: 8192,
+        timeoutMs: 300000, maxBytes: 8192,
       });
     } finally { await dockerCommand(["network", "disconnect", "bridge", importer.name]); }
     await dockerCommand(["exec", "-i", importer.name, "node", "/opt/zuse-tools/github-import.ts"], {
-      input: JSON.stringify({ operation: "checkout", sha: source.baseSha, taskBranch: source.taskBranch }), timeoutMs: 30000, maxBytes: 8192,
+      input: JSON.stringify({ operation: "checkout", sha: source.baseSha, taskBranch: source.taskBranch }), timeoutMs: 120000, maxBytes: 8192,
     });
+    await dockerCommand(["exec", importer.name, "node", "/opt/zuse-tools/review.ts", "validate"], { timeoutMs: 120000 });
     await importer.checkpoint(destination);
   } catch {
     // Never propagate Git diagnostics containing any upstream credentials or authorization headers.

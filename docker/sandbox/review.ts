@@ -3,7 +3,8 @@ import { spawn } from "node:child_process";
 import { lstat, readdir, readFile, readlink, mkdir, writeFile, symlink, rm } from "node:fs/promises";
 import { posix } from "node:path";
 import { createInterface } from "node:readline";
-const root = "/workspace", maxFiles = 5000, maxBytes = 64 * 1024 * 1024;
+import { source } from "./limits.ts";
+const root = "/workspace";
 const env = { PATH: process.env.PATH, HOME: "/tmp", LANG: "C.UTF-8", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_LFS_SKIP_SMUDGE: "1", GIT_TERMINAL_PROMPT: "0" };
 async function git(args: string[], input?: string, max = 24 * 1024 * 1024): Promise<Buffer> {
   return new Promise((accept, reject) => {
@@ -20,7 +21,7 @@ function validPath(path: string) {
   if (!path || path.startsWith("/") || path.includes("\0") || path.split("/").some((part) => !part || part === "." || part === ".." || part.toLowerCase() === ".git")) throw new Error("Unsupported review file path.");
   return posix.join(root, path);
 }
-async function exportFiles() {
+async function exportFiles(validateOnly = false) {
   let files = 0, bytes = 0;
   async function walk(relative: string) {
     const entries = await readdir(posix.join(root, relative), { withFileTypes: true, encoding: "buffer" });
@@ -29,15 +30,16 @@ async function exportFiles() {
       if (!Buffer.from(name).equals(entry.name)) throw new Error("Review paths must use UTF-8.");
       if (!relative && name === ".git") continue;
       const path = relative ? `${relative}/${name}` : name, target = validPath(path), info = await lstat(target);
-      if (++files > maxFiles) throw new Error("Review exceeds 5000 filesystem entries.");
+      if (++files > source.entries) throw new Error("Workspace exceeds 50,000 filesystem entries.");
       let data: object;
       if (info.isDirectory()) { data = { path, kind: "directory" }; }
       else if (info.isSymbolicLink()) data = { path, kind: "symlink", target: await readlink(target) };
       else if (info.isFile()) {
-        bytes += info.size; if (info.size > 16 * 1024 * 1024 || bytes > maxBytes) throw new Error("Review files exceed 16 MiB/file or 64 MiB total.");
+        bytes += info.size; if (info.size > source.file || bytes > source.bytes) throw new Error("Workspace exceeds 16 MiB/file or 512 MiB total.");
+        if (validateOnly) continue;
         data = { path, kind: "file", executable: Boolean(info.mode & 0o111), content: (await readFile(target)).toString("base64") };
       } else throw new Error("Review cannot include special filesystem entries.");
-      if (!process.stdout.write(JSON.stringify(data) + "\n")) await new Promise<void>((resolve) => process.stdout.once("drain", resolve));
+      if (!validateOnly && !process.stdout.write(JSON.stringify(data) + "\n")) await new Promise<void>((resolve) => process.stdout.once("drain", resolve));
       if (info.isDirectory()) await walk(path);
     }
   }
@@ -48,7 +50,7 @@ async function importFiles() {
   for (const name of await readdir(root)) if (name !== ".git") await rm(posix.join(root, name), { recursive: true, force: true });
   let files = 0, bytes = 0;
   for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
-    if (line.length > 24 * 1024 * 1024 || ++files > maxFiles) throw new Error("Review transfer exceeds its bounds.");
+    if (line.length > 24 * 1024 * 1024 || ++files > source.entries) throw new Error("Review transfer exceeds its bounds.");
     const item = JSON.parse(line), path = validPath(item.path);
     // Parent directories must be actual directories, never links supplied by the workspace.
     let parent = root;
@@ -60,7 +62,7 @@ async function importFiles() {
     else if (item.kind === "symlink") { if (typeof item.target !== "string" || item.target.length > 4096) throw new Error("Invalid symlink."); await symlink(item.target, path); }
     else if (item.kind === "file") {
       const content = Buffer.from(item.content, "base64"); bytes += content.length;
-      if (content.length > 16 * 1024 * 1024 || bytes > maxBytes) throw new Error("Review content exceeds its limits.");
+      if (content.length > source.file || bytes > source.bytes) throw new Error("Review content exceeds its limits.");
       await writeFile(path, content, { flag: "wx", mode: item.executable ? 0o755 : 0o644 });
     } else throw new Error("Invalid review transfer entry.");
   }
@@ -107,15 +109,16 @@ async function finish(base: string) {
   const original = new Set((await git(["ls-tree", "-r", "--format=%(objectname)", base])).toString().trim().split("\n"));
   const blobs: Array<{ sha: string; content: string }> = []; let bytes = 0;
   for (const sha of new Set(entries.map((entry) => entry.sha!))) if (!original.has(sha)) {
-    const content = await git(["cat-file", "blob", sha], undefined, 16 * 1024 * 1024); bytes += content.length;
-    if (bytes > 8 * 1024 * 1024) throw new Error("Review changed content exceeds 8 MiB; export a smaller change set.");
+    const content = await git(["cat-file", "blob", sha], undefined, source.file); bytes += content.length;
+    if (bytes > source.file) throw new Error("Review changed content exceeds 16 MiB; export a smaller change set.");
     blobs.push({ sha, content: content.toString("base64") });
   }
   process.stdout.write(JSON.stringify({ version: 1, baseSha: base, treeSha, patch, files, tree: entries, blobs }));
 }
 try {
   const operation = process.argv[2];
-  if (operation === "export") await exportFiles();
+  if (operation === "validate") await exportFiles(true);
+  else if (operation === "export") await exportFiles();
   else if (operation === "import") await importFiles();
   else if (operation === "baseline") process.stdout.write(await build(process.argv[3]));
   else if (operation === "finish") await finish(process.argv[3]!);
