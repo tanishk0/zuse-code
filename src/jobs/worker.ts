@@ -7,6 +7,7 @@ import { transaction } from "../db/database.js";
 import { HttpError, Repository } from "../db/repository.js";
 import { PostgresSessionStore } from "../sessions/postgres-store.js";
 import { SavedSession } from "../sessions/session.js";
+import { SandboxCache, sweepSandboxes } from "../sandbox/cache.js";
 import { DockerSandbox } from "../sandbox/docker.js";
 import { ObjectStorage } from "../storage/s3.js";
 import { cleanStorage } from "../storage/cleanup.js";
@@ -66,6 +67,7 @@ export class AgentWorker {
       if (!this.cleanup && Date.now() >= this.nextCleanup) {
         this.nextCleanup = Date.now() + 30000;
         this.cleanup = cleanStorage(this.repository, this.objects, this.notice)
+          .then(() => sweepSandboxes(this.repository.pool, this.settings.executionHost))
           .catch(() => this.notice("Storage maintenance failed. Will retry."))
           .finally(() => { this.cleanup = undefined; });
       }
@@ -158,7 +160,7 @@ export class AgentWorker {
       }
       // Snapshot trusted deployment settings once. Rotation affects the next run, never an active one.
       selected = { ...this.model };
-      const trusted = trustedTools(this.repository, id, token, this.web);
+      const trusted = trustedTools(this.repository, id, token, this.web, (file, bytes) => session!.saveAsset(file, bytes));
       const budgets = new Budgets(this.repository.pool);
       const limits = budgets.limits;
       const contextWindow = Math.min(selected.contextWindow, 32768);
@@ -166,7 +168,7 @@ export class AgentWorker {
       // Every in-flight request reserves its entire context window.
       const parallel = Math.min(limits.providerConcurrency, Math.max(1, Math.floor(Math.min(limits.hourlyTokens, limits.weeklyTokens) / contextWindow)));
       session = await SavedSession.open({ ...selected, apiKey: "gateway-managed" }, row.session_id, {
-        store, executionToken: token, beforeTool: () => store.verifyFence(),
+        store, cache: new SandboxCache(store.client, this.settings.executionHost, row.session_id, token), executionToken: token, beforeTool: () => store.verifyFence(),
         delegation: { limit: limits.subagents, parallel, contextWindow, maxTokens,
           stream: modelGateway(budgets, { ...selected, contextWindow, maxTokens }, id, token) },
         modelStream: modelGateway(budgets, selected, id, token,
@@ -185,8 +187,9 @@ export class AgentWorker {
       let cleaned = false;
       closingStore = true;
       try {
-        if (session) await session.close(); else await store.close();
-        await DockerSandbox.removeSessionContainer(row.session_id, token);
+        const park = status === "completed" && !lost && !stopReason;
+        if (session) await session.close(park); else await store.close();
+        if (!park) await DockerSandbox.removeSessionContainer(row.session_id, token);
         cleaned = true;
       } catch {
         try { await DockerSandbox.removeSessionContainer(row.session_id, token); cleaned = true; }
@@ -211,6 +214,8 @@ export class AgentWorker {
     await this.broker;
     while (this.maintaining) await new Promise((accept) => setTimeout(accept, 25));
     await this.cleanup;
+    await sweepSandboxes(this.repository.pool, this.settings.executionHost, 0)
+      .catch(() => this.notice("Idle sandbox cleanup will retry on next startup."));
     await this.transport.close();
   }
 }
