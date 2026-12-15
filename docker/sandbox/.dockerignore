@@ -6,6 +6,8 @@
 !executor.ts
 !browser.ts
 !shell.ts
+!proxy.ts
+!limits.ts
 !cleanup.ts
 !github-import.ts
 !review.ts

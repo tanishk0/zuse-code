@@ -1,5 +1,6 @@
 // Bare private repository. Never check out untrusted workspace files on the host.
 import { execFile, spawn } from "node:child_process";
+import { transferTimeout } from "../../docker/sandbox/limits.js";
 import { createWriteStream } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -17,7 +18,7 @@ export class WorkspaceBundles {
 
   private options() {
     const { PATH, SystemRoot, TEMP, TMP } = process.env;
-    return { cwd: this.directory, windowsHide: true, timeout: 60000, maxBuffer: 64 * 1024 * 1024,
+    return { cwd: this.directory, windowsHide: true, timeout: transferTimeout, maxBuffer: 64 * 1024 * 1024,
       env: { PATH, SystemRoot, TEMP, TMP, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
         GIT_DIR: join(this.directory, "versions.git"), GIT_AUTHOR_NAME: "Zuse", GIT_COMMITTER_NAME: "Zuse",
         GIT_AUTHOR_EMAIL: "checkpoint@localhost", GIT_COMMITTER_EMAIL: "checkpoint@localhost" } };

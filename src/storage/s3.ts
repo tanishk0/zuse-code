@@ -1,5 +1,6 @@
 // Streams checkpoint objects to S3-compatible storage; temporary downloads are caches, never the authoritative copy.
 import { createReadStream, createWriteStream } from "node:fs";
+import { bundleBytes } from "../../docker/sandbox/limits.js";
 import { stat } from "node:fs/promises";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -45,7 +46,7 @@ export class ObjectStorage {
   }
   async putFile(key: string, file: string) {
     const size = (await stat(file)).size;
-    if (size > 280 * 1024 * 1024) throw new Error("Checkpoint exceeds the object upload limit.");
+    if (size > bundleBytes) throw new Error("Checkpoint exceeds the object upload limit.");
     await this.client.send(new PutObjectCommand({ Bucket: this.options.bucket, Key: key, Body: createReadStream(file),
       ContentLength: size, ContentType: key.endsWith(".bundle") ? "application/octet-stream" : "application/x-tar", IfNoneMatch: "*" }));
   }
@@ -54,7 +55,7 @@ export class ObjectStorage {
     await this.client.send(new PutObjectCommand({ Bucket: this.options.bucket, Key: key, Body: text,
       ContentType: "application/x-ndjson", IfNoneMatch: "*" }));
   }
-  async download(key: string, file: string, maxBytes = 280 * 1024 * 1024) {
+  async download(key: string, file: string, maxBytes = bundleBytes) {
     const result = await this.client.send(new GetObjectCommand({ Bucket: this.options.bucket, Key: key }));
     if (!result.Body) throw new Error("Object storage returned an empty response.");
     let total = 0;

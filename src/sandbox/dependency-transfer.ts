@@ -15,10 +15,10 @@ export async function copyDependencies(from: string, to: string, signal?: AbortS
   for (const exit of exits) void exit.catch(() => {});
   const stop = () => { producer.kill(); consumer.kill(); };
   signal?.addEventListener("abort", stop, { once: true });
-  const timer = setTimeout(stop, 180000);
+  const timer = setTimeout(stop, 300000);
   let bytes = 0;
   const bound = new Transform({ transform(chunk: Buffer, _encoding, callback) {
-    bytes += chunk.length; callback(bytes > 2 * 1024 * 1024 * 1024 ? new Error("Installed dependencies exceed 2 GiB.") : null, chunk);
+    bytes += chunk.length; callback(bytes > 3 * 1024 ** 3 ? new Error("Installed dependencies exceed 3 GiB.") : null, chunk);
   } });
   try { await Promise.all([pipeline(producer.stdout, bound, consumer.stdin), ...exits]); signal?.throwIfAborted(); }
   finally { clearTimeout(timer); signal?.removeEventListener("abort", stop); stop(); }

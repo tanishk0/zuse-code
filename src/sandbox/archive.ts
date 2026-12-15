@@ -5,7 +5,7 @@ import { stat } from "node:fs/promises";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
-const MAX_ARCHIVE_BYTES = 280 * 1024 * 1024;
+import { archiveBytes as MAX_ARCHIVE_BYTES, transferTimeout } from "../../docker/sandbox/limits.js";
 export async function transferArchive(container: string, file: string, direction: "save" | "restore") {
   if (direction === "restore" && (await stat(file)).size > MAX_ARCHIVE_BYTES) throw new Error("Checkpoint archive is too large.");
   const args = direction === "save"
@@ -20,11 +20,11 @@ export async function transferArchive(container: string, file: string, direction
   });
   // Attach immediately: a stream error can precede waiting for the exit status.
   void exit.catch(() => {});
-  const timer = setTimeout(() => child.kill(), 60000);
+  const timer = setTimeout(() => child.kill(), transferTimeout);
   let bytes = 0;
   const bound = new Transform({ transform(chunk: Buffer, _encoding, callback) {
     bytes += chunk.length;
-    callback(bytes > MAX_ARCHIVE_BYTES ? new Error("Checkpoint archive exceeds 280 MiB.") : null, chunk);
+    callback(bytes > MAX_ARCHIVE_BYTES ? new Error("Checkpoint archive exceeds 1152 MiB.") : null, chunk);
   } });
   try {
     if (direction === "save") {

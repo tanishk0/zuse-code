@@ -14,9 +14,12 @@ const factories = {
 const send = (value: unknown) => process.stdout.write(JSON.stringify(value) + '\n');
 try {
   let input = '';
+  process.stdin.setEncoding('utf8');
+  let bytes = 0;
   for await (const chunk of process.stdin) {
     input += chunk;
-    if (Buffer.byteLength(input) > 48 * 1024 * 1024) throw new Error('Request exceeds executor input limit.');
+    bytes += Buffer.byteLength(chunk);
+    if (bytes > 48 * 1024 * 1024) throw new Error('Request exceeds executor input limit.');
   }
   const request = JSON.parse(input);
   if (request.operation === 'seed') {

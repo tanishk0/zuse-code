@@ -1,4 +1,5 @@
 import { createReadStream } from "node:fs";
+import { archiveBytes } from "../../docker/sandbox/limits.js";
 import { stat } from "node:fs/promises";
 import type { Readable } from "node:stream";
 
@@ -44,7 +45,7 @@ export async function* importTree(file: string, id: string, base?: string) {
         break;
       }
       const size = parseInt(header.toString("ascii", 124, 136), 8);
-      if (!Number.isSafeInteger(size) || size < 0 || size > 280 * 1024 * 1024) throw new Error("Invalid TAR entry size.");
+      if (!Number.isSafeInteger(size) || size < 0 || size > archiveBytes) throw new Error("Invalid TAR entry size.");
       offset += 512 + Math.ceil(size / 512) * 512;
       if (offset > bytes) throw new Error("Truncated workspace archive.");
       const type = header[156];
