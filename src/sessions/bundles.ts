@@ -26,18 +26,41 @@ export class WorkspaceBundles {
     return (await run("git", args, this.options())).stdout.trim();
   }
 
-  async save(id: string, file: string, parent?: string) {
-    const base = parent && this.commits.get(parent);
+  // Shorten the chain only as far as we can without repacking existing file
+  // blobs. Reachability grows monotonically along the checkpoint ancestry.
+  private async compactParent(chain: string[], tip: string) {
+    const files = new Set((await this.git("ls-tree", "-r", "--format=%(objectname)", "refs/heads/snapshot", "--", "files")).split("\n"));
+    let lo = 0, hi = chain.length - 1;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      const base = this.commits.get(chain[mid]!)!;
+      const lost = await this.git("rev-list", "--objects", "--no-object-names", tip, "^" + base);
+      if (lost.split("\n").some(hash => files.has(hash))) lo = mid + 1;
+      else hi = mid;
+    }
+    return chain[lo]!;
+  }
+
+  async save(id: string, file: string, chain: string[] = []) {
+    let parent = chain.at(-1);
+    let base = parent && this.commits.get(parent);
     if (parent && !base) throw new Error("Checkpoint parent is unavailable.");
     if (!base) await this.git("init", "--bare", "--template=");
     const child = spawn("git", ["fast-import", "--quiet", "--force", "--done"], this.options());
     await Promise.all([pipeline(importTree(file, id, base), child.stdin), finished(child)]);
-    const commit = await this.git("rev-parse", "refs/heads/snapshot");
+    let commit = await this.git("rev-parse", "refs/heads/snapshot");
+    if (base && chain.length >= 10) {
+      parent = await this.compactParent(chain, base);
+      if (parent !== chain.at(-1)) {
+        base = this.commits.get(parent)!;
+        commit = await this.git("commit-tree", commit + "^{tree}", "-p", base, "-m", id);
+      }
+    }
     await this.git("update-ref", "HEAD", commit);
     const bundle = join(this.directory, id + ".bundle");
     await this.git("bundle", "create", bundle, "HEAD", ...(base ? ["^" + base] : []));
     this.commits.set(id, commit);
-    return bundle;
+    return { bundle, parent };
   }
 
   commitId(id: string) { return this.commits.get(id); }
