@@ -56,9 +56,9 @@ class Environments(unittest.IsolatedAsyncioTestCase):
             env.exec.side_effect = None
             env.exec.return_value = SimpleNamespace(return_code=0, stdout='{"type":"result","result":{"content":[]}}', stderr="")
             env.exec.reset_mock()
-            for name in ("bash", "read"):
+            for name in ("exec_command", "write_stdin", "read"):
                 await agent.execute_tool(env, {"name": name, "id": name, "args": {}})
-            self.assertEqual(env.exec.await_count, 2)
+            self.assertEqual(env.exec.await_count, 3)
             for call in env.exec.await_args_list:
                 self.assertTrue(call.args[0].startswith("source /opt/miniconda3/bin/activate && conda activate testbed && "))
                 self.assertEqual(call.kwargs["cwd"], "/testbed")
@@ -78,5 +78,5 @@ class Environments(unittest.IsolatedAsyncioTestCase):
             agent = self.agent(Path(directory))
             env = SimpleNamespace(exec=AsyncMock(return_value=SimpleNamespace(
                 return_code=0, stdout='{"type":"result","result":{}}', stderr="")))
-            await agent.execute_tool(env, {"name": "bash", "id": "1", "args": {"command": "python --version"}})
+            await agent.execute_tool(env, {"name": "exec_command", "id": "1", "args": {"cmd": "python --version"}})
             self.assertNotIn("conda", env.exec.await_args.args[0])

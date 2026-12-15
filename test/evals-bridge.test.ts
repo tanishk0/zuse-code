@@ -91,6 +91,9 @@ test("eval bridge retries a rejected request without adding an agent turn", { ti
       usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }) + "\n\ndata: [DONE]\n\n");
   });
   assert.equal(result.status, "completed");
+  const first = requests[0] as { tools: { function: { name: string } }[] };
+  assert.deepEqual(first.tools.map(t => t.function.name).sort(),
+    ["edit", "exec_command", "find", "grep", "ls", "read", "write", "write_stdin"]);
   assert.equal(result.failureClass, undefined);
   assert.equal(result.llmCalls, 3);
   assert.equal(result.httpRetries, 1);

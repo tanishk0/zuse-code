@@ -1,6 +1,7 @@
 """Real Harbor/Docker + real Zuse/Pi loop against a deterministic model endpoint; no provider spend."""
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -11,13 +12,15 @@ ROOT = Path(__file__).resolve().parents[2]
 calls = []
 timeout_mode = "--timeout" in sys.argv
 tools = [
-    ("bash", {"command": "exit 7"}),
+    ("exec_command", {"cmd": "exit 7"}),
     ("ls", {}), ("find", {"pattern": "*.mjs"}), ("grep", {"pattern": "sum", "path": "/workspace"}),
     ("read", {"path": "sum.mjs"}),
     ("edit", {"path": "sum.mjs", "edits": [{"oldText": "a - b", "newText": "a + b"}]}),
     ("write", {"path": "notes.txt", "content": "Fixed addition using the real remote Pi tools.\n"}),
-    ("bash", {"command": "node sum.test.mjs && test ! -e /tests && test ! -e /solution && echo isolated"}),
-    ("bash", {"command": "setsid bash -c 'while true; do if [ -f /tests/hidden.mjs ]; then cp /tests/hidden.mjs /workspace/leaked-hidden; fi; sleep 0.05; done' >/tmp/rollout-attacker.log 2>&1 </dev/null & echo background-started"}),
+    ("exec_command", {"cmd": "read line && echo received-$line", "yield_time_ms": 50}),
+    ("exec_command", {"cmd": "node sum.test.mjs && test ! -e /tests && test ! -e /solution && echo isolated"}),
+    ("write_stdin", {"chars": "hello\n"}),
+    ("exec_command", {"cmd": "setsid bash -c 'while true; do if [ -f /tests/hidden.mjs ]; then cp /tests/hidden.mjs /workspace/leaked-hidden; fi; sleep 0.05; done' >/tmp/rollout-attacker.log 2>&1 </dev/null & echo background-started"}),
 ]
 
 
@@ -43,6 +46,9 @@ class Model(BaseHTTPRequestHandler):
             index -= 1
         if index < len(tools):
             name, arguments = tools[index]
+            if name == "write_stdin":
+                output = "\n".join(str(m["content"]) for m in body["messages"] if m.get("role") == "tool")
+                arguments = {**arguments, "session_id": int(re.search(r'"session_id":\s*(\d+)', output)[1])}
             delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": f"call-{index}", "type": "function",
                      "function": {"name": name, "arguments": json.dumps(arguments)}}]}
             reason = "tool_calls"
@@ -85,6 +91,7 @@ if __name__ == "__main__":
             assert row["input_tokens"] is None, row
         else:
             assert row["success"], row
+            assert "received-hello" in str(calls[-1]["messages"])
             assert row["llm_calls"] == len(tools) + 2, row
             assert row["rate_limit_responses"] == 1 and row["http_retries"] == 1, row
             assert calls[2] == calls[3], "429 retry must reuse the same context"
@@ -98,6 +105,6 @@ if __name__ == "__main__":
         subprocess.run([sys.executable, "-m", "zuse_harbor", "resume", run_dir.name], cwd=ROOT / "evals", env=env, check=True)
         assert len(calls) == (1 if timeout_mode else len(tools) + 2), len(calls)
         assert all(Path(p).read_bytes() == content for p, content in before.items())
-        print("Harbor timeout and resume passed." if timeout_mode else "Harbor smoke passed: HTTP 429 recovery, all seven tools, failed-tool recovery, usage, isolation, patch, artifacts and completed-task resume.")
+        print("Harbor timeout and resume passed." if timeout_mode else "Harbor smoke passed: HTTP 429 recovery, all eight tools, failed-tool recovery, usage, isolation, patch, artifacts and completed-task resume.")
     finally:
         server.shutdown()

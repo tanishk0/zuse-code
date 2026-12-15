@@ -29,9 +29,12 @@ def sha256(path: Path) -> str:
 def prepare_runtime() -> Path:
     """Linux x64/glibc v1. Both tools and their dependency tree are locked."""
     CACHE.mkdir(parents=True, exist_ok=True)
-    inputs = [ROOT / "docker/sandbox" / name for name in
-              ("package.json", "package-lock.json", "eval-executor.ts")]
-    fingerprint = hashlib.sha256((NODE_VERSION + json.dumps(BINARIES, sort_keys=True) + "".join(sha256(p) for p in inputs)).encode()).hexdigest()
+    inputs = {name: ROOT / "docker/sandbox" / name for name in ("package.json", "package-lock.json")}
+    for name in ("docker/sandbox/eval-executor.ts", "docker/sandbox/shell.ts", "docker/sandbox/proxy.ts",
+                 "src/sandbox/shell.ts", "src/sandbox/helper.ts"):
+        inputs[name] = ROOT / name
+    fingerprint = hashlib.sha256((NODE_VERSION + json.dumps(BINARIES, sort_keys=True) +
+                                  "".join(name + sha256(p) for name, p in inputs.items())).encode()).hexdigest()
     archive = CACHE / f"runtime-{fingerprint}.tar.gz"
     if archive.exists():
         return archive
@@ -52,8 +55,9 @@ def prepare_runtime() -> Path:
         if member is None:
             raise RuntimeError("Node executable missing.")
         (folder / "node").write_bytes(member.read())
-    for source in inputs:
-        shutil.copyfile(source, folder / source.name)
+    for name, source in inputs.items():
+        (folder / name).parent.mkdir(exist_ok=True, parents=True)
+        shutil.copyfile(source, folder / name)
     (folder / "bin").mkdir(exist_ok=True)
     for executable, (url, checksum) in BINARIES.items():
         download = CACHE / url.rsplit("/", 1)[-1]

@@ -5,9 +5,10 @@ import { resolve } from "node:path";
 import { lazyStream, type StreamFunction } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/compat";
 import { SessionManager, createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition,
-  createBashToolDefinition, createGrepToolDefinition, createFindToolDefinition, createLsToolDefinition,
+  createGrepToolDefinition, createFindToolDefinition, createLsToolDefinition,
   type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { createMinimalAgent, AGENT_PROMPT_VERSION } from "../agent.js";
+import { shellTools } from "../sandbox/shell.js";
 import { loadConfig } from "../config.js";
 import { RequestLimiter } from "./rate-limit.js";
 import { modelRequest } from "../quotas/request.js";
@@ -42,11 +43,13 @@ void (async () => {
 })();
 
 const factories = [createReadToolDefinition, createWriteToolDefinition, createEditToolDefinition,
-  createBashToolDefinition, createGrepToolDefinition, createFindToolDefinition, createLsToolDefinition];
-const tools: ToolDefinition[] = factories.map((factory) => {
-  const definition = factory(init.cwd);
-  return { name: definition.name, label: definition.label, description: definition.description,
-    parameters: definition.parameters, promptSnippet: definition.promptSnippet, promptGuidelines: definition.promptGuidelines,
+  createGrepToolDefinition, createFindToolDefinition, createLsToolDefinition];
+const definitions = [...factories.map(factory => factory(init.cwd)), ...shellTools];
+const tools: ToolDefinition[] = definitions.map((definition) => {
+  return { name: definition.name, label: definition.label, parameters: definition.parameters,
+    description: definition.description.replace("/workspace", () => init.cwd),
+    promptSnippet: "promptSnippet" in definition ? definition.promptSnippet : undefined,
+    promptGuidelines: "promptGuidelines" in definition ? definition.promptGuidelines : undefined,
     executionMode: "sequential", execute: (id, args, signal) => new Promise((accept, reject) => {
       const abort = () => { pending.delete(id); send({ type: "cancel_tool", id }); reject(new Error("Tool cancelled.")); };
       if (signal?.aborted) return reject(new Error("Tool cancelled."));

@@ -23,7 +23,7 @@ class Model(BaseHTTPRequestHandler):
             command = "python -c 'import pytest, numpy; print(\"Python dependencies ready\")' && test -n \"$(find . -name '*.py' -print -quit)\" && for p in /tests /solution /solutions; do test ! -e \"$p\" || { test -d \"$p\" && test ! -L \"$p\" && test -z \"$(ls -A \"$p\")\"; } || exit 1; done"
             command += " && printf 'integration probe\\n' > zuse-eval-probe.txt"
             delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": "probe", "type": "function",
-                "function": {"name": "bash", "arguments": json.dumps({"command": command})}}]}
+                "function": {"name": "exec_command", "arguments": json.dumps({"cmd": command})}}]}
             reason = "tool_calls"
         else:
             delta, reason = {"role": "assistant", "content": "Integration probe finished; code left unchanged."}, "stop"

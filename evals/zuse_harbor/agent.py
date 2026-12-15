@@ -140,9 +140,9 @@ class ZuseAgent(BaseAgent):
             raise ZuseInfrastructureError("Cannot establish/clean the rollout process boundary: " + (result.stderr or ""))
 
     async def execute_tool(self, environment, call):
-        payload = base64.b64encode(json.dumps(call).encode()).decode()
-        command = " ".join(map(shlex.quote, [self.node, f"{self.remote}/eval-executor.ts", self.cwd, self.state, payload]))
-        # Every tool is a fresh process; activate the prepared environment on every invocation.
+        payload = base64.b64encode(json.dumps(call, ensure_ascii=False).encode()).decode()
+        command = " ".join(map(shlex.quote, [self.node, f"{self.remote}/docker/sandbox/eval-executor.ts", self.cwd, self.state, payload]))
+        # The task-local server and all shell helpers inherit this environment.
         result = await environment.exec(f"{self.shell_prefix}export PATH={shlex.quote(self.remote + '/bin')}:$PATH && " + command, cwd=self.cwd)
         if result.return_code:
             raise ZuseInfrastructureError("Tool transport failed: " + (result.stderr or ""))
