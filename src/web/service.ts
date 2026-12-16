@@ -3,14 +3,26 @@ import { convert } from "html-to-text";
 import { SafeHttp, publicUrl, type DownloadChunk } from "./http.js";
 import { webSettings, type WebSettings } from "./config.js";
 
+// Package metadata and tarballs only. No search, arbitrary query strings,
+// account endpoints, audit POSTs, credentials or client-supplied headers.
+function checkRegistry(url: URL) {
+  if (url.hostname !== "registry.npmjs.org") return;
+  if (url.search || !/^\/(?:@[a-z0-9_-][a-z0-9._-]*(?:%2f|\/))?[a-z0-9_~-][a-z0-9._~-]*(?:\/-\/[a-z0-9_~-][a-z0-9._~+-]*\.tgz)?$/i.test(url.pathname)
+    || url.pathname.startsWith("/-/")) throw new Error("Only npm package metadata and tarballs are allowed.");
+}
+
 export class WebService {
   constructor(readonly settings: WebSettings = webSettings(), private http = new SafeHttp(settings.blockedHosts), private searchTransport: typeof fetch = fetch) {}
   private signal(signal?: AbortSignal) { return AbortSignal.any([AbortSignal.timeout(this.settings.timeoutMs), ...(signal ? [signal] : [])]); }
   async sandboxGet(path: string, signal?: AbortSignal, send?: DownloadChunk) {
-    if (typeof path !== "string" || !/^[a-z0-9.-]+(?:[/?]|$)/i.test(path)) throw new Error("Invalid gateway path.");
+    if (typeof path !== "string" || !/^[a-z0-9.-]+(?:[/?]|$)/i.test(path) || /[\\#\x00-\x20]/.test(path)) throw new Error("Invalid gateway path.");
+    const npm = path.startsWith("registry.npmjs.org/");
     const timeout = AbortSignal.timeout(120000);
     const response = await this.http.get("https://" + path, signal ? AbortSignal.any([signal, timeout]) : timeout,
-      send ? this.settings.packageBytes : this.settings.maxBytes, this.settings.sandboxHosts, send);
+      send ? this.settings.packageBytes : this.settings.maxBytes, this.settings.sandboxHosts, send, url => {
+        if (npm && url.hostname !== "registry.npmjs.org") throw new Error("Registry redirect blocked.");
+        checkRegistry(url);
+      });
     return { status: response.status, type: response.headers["content-type"], data: response.bytes?.toString("base64") ?? "" };
   }
   async asset(url: string, signal?: AbortSignal) {

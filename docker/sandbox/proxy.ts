@@ -35,16 +35,19 @@ export async function startProxy(server: Server, hosts: string[]) {
   process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
   const ca = dir + "/proxy.pem";
   writeFileSync(ca, cert);
-  Object.assign(process.env, {
+  const env: Record<string, string> = {
     HTTPS_PROXY: proxy, https_proxy: proxy, ZUSE_HTTPS: proxy, NO_PROXY: "localhost,127.0.0.1,::1",
     SSL_CERT_FILE: ca, CURL_CA_BUNDLE: ca, REQUESTS_CA_BUNDLE: ca, PIP_CERT: ca,
     CARGO_HTTP_CAINFO: ca, CARGO_HTTP_PROXY: proxy, NODE_EXTRA_CA_CERTS: ca,
+  };
+  if (hosts.includes("registry.npmjs.org")) Object.assign(env, {
+    NPM_CONFIG_OFFLINE: "false", NPM_CONFIG_AUDIT: "false", NPM_CONFIG_FUND: "false", NPM_CONFIG_MAXSOCKETS: "6",
   });
-  if (hosts.includes("registry.npmjs.org")) process.env.NPM_CONFIG_OFFLINE = "false";
   if (hosts.includes("repo.maven.apache.org")) {
     const store = dir + "/trust.p12";
     execFileSync("keytool", ["-importcert", "-noprompt", "-file", ca, "-keystore", store,
       "-storepass", "changeit"], { stdio: "ignore" });
-    process.env.MAVEN_OPTS += ` -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=${address.port} -Djavax.net.ssl.trustStore=${store} -Djavax.net.ssl.trustStorePassword=changeit`;
+    env.MAVEN_OPTS = (process.env.MAVEN_OPTS ?? "") + ` -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=${address.port} -Djavax.net.ssl.trustStore=${store} -Djavax.net.ssl.trustStorePassword=changeit`;
   }
+  return env;
 }

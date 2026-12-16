@@ -30,7 +30,8 @@ export const connectPinned: Connect = (url, address, signal, maxBytes, send) => 
   const request = (url.protocol === "https:" ? httpsRequest : httpRequest)(url, {
     agent: false, family: address.family, signal, maxHeaderSize: 16384,
     lookup: (_host, _options, callback) => callback(null, address.address, address.family),
-    headers: { "user-agent": "zuse-code-web/1", accept: "text/html,application/xhtml+xml,text/plain,application/json;q=0.8", "accept-encoding": "identity" },
+    headers: { "user-agent": "zuse-code-web/1", accept: url.hostname === "registry.npmjs.org" && !url.pathname.endsWith(".tgz")
+      ? "application/vnd.npm.install-v1+json, application/json;q=0.8" : "text/html,application/xhtml+xml,text/plain,application/json;q=0.8", "accept-encoding": "identity" },
   }, async (response) => {
     const headers: Record<string, string | undefined> = {};
     for (const name of ["location", "content-type", "content-encoding"]) {
@@ -70,7 +71,8 @@ async function bounded<T>(action: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 export class SafeHttp {
   constructor(readonly blockedHosts: readonly string[], private resolver: ResolveHost = resolveHost, private connect: Connect = connectPinned) {}
-  async get(value: string, signal: AbortSignal, maxBytes: number, allowedHosts?: readonly string[], send?: DownloadChunk) {
+  async get(value: string, signal: AbortSignal, maxBytes: number, allowedHosts?: readonly string[], send?: DownloadChunk,
+    check?: (url: URL) => void) {
     let url = publicUrl(value, this.blockedHosts);
     // Also reject aliases pointing to known control-plane addresses, including publicly routed infrastructure.
     const blocked = new Set<string>();
@@ -84,6 +86,7 @@ export class SafeHttp {
       signal.throwIfAborted();
       if (allowedHosts && (url.protocol !== "https:" || !allowedHosts.includes(url.hostname)))
         throw new Error("Asset downloads require HTTPS and an explicitly allowed host.");
+      check?.(url);
       const host = url.hostname.replace(/^\[|\]$/g, ""), addresses = isIP(host) ? [{ address: host, family: isIP(host) }] : await bounded(this.resolver(host), signal);
       if (!addresses.length || addresses.some((item) => !publicAddress(item.address) || blocked.has(ipaddr.process(item.address).toString())))
         throw new Error("Web DNS resolved to a private, reserved or infrastructure address.");

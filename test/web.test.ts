@@ -158,3 +158,24 @@ test("Brave requests use only the fixed provider, bounded snippets and sanitized
   await assert.rejects(broken.search("docs"), (error: Error) => !error.message.includes("search-secret"));
   await assert.rejects(new WebService({ ...settings, searchKey: undefined }).search("docs"), /not configured/);
 });
+test("developer mode allows package reads only, offline denies all and custom uses just its list", async () => {
+  const seen: string[] = [];
+  const http = new SafeHttp([], async () => [{ address: "8.8.8.8", family: 4 }], async url => {
+    seen.push(url.href);
+    return { status: 200, headers: {}, bytes: Buffer.from("ok"), body: "" };
+  });
+  const normal = new WebService(webSettings({}), http);
+  assert.deepEqual(normal.settings.sandboxHosts, ["registry.npmjs.org"]);
+  for (const path of ["next", "@types%2fnode", "@types/node/-/node-20.0.0.tgz", "react/-/react-19.0.0.tgz"])
+    await normal.sandboxGet("registry.npmjs.org/" + path);
+  for (const path of ["example.com/", "registry.npmjs.org/-/user", "registry.npmjs.org/react?data=abc",
+    "registry.npmjs.org/foo%2fbar", "registry.npmjs.org/v1/accounts", "registry.npmjs.org@127.0.0.1/x"])
+    await assert.rejects(normal.sandboxGet(path));
+  const offline = new WebService(webSettings({ ZUSE_SANDBOX_NETWORK: "offline", ZUSE_SANDBOX_HTTPS_HOSTS: "registry.npmjs.org" }), http);
+  await assert.rejects(offline.sandboxGet("registry.npmjs.org/next"));
+  const custom = new WebService(webSettings({ ZUSE_SANDBOX_NETWORK: "custom", ZUSE_SANDBOX_HTTPS_HOSTS: "docs.example" }), http);
+  await assert.rejects(custom.sandboxGet("registry.npmjs.org/next"));
+  await custom.sandboxGet("docs.example/readme");
+  assert.equal(seen.length, 5);
+  assert.throws(() => webSettings({ ZUSE_SANDBOX_NETWORK: "open" }), /ZUSE_SANDBOX_NETWORK/);
+});

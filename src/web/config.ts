@@ -12,8 +12,12 @@ export function webSettings(env: NodeJS.ProcessEnv = process.env) {
   const braveKey = env.ZUSE_BRAVE_SEARCH_API_KEY?.trim();
   const tavilyKey = env.ZUSE_TAVILY_API_KEY?.trim();
   const assetHosts = (env.ZUSE_ASSET_HOSTS ?? "").split(",").map(host => host.trim().toLowerCase()).filter(Boolean);
-  const sandboxHosts = (env.ZUSE_SANDBOX_HTTPS_HOSTS ?? "").split(",").map(host => host.trim().toLowerCase()).filter(Boolean);
-  if (sandboxHosts.some(host => !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(host))) throw new Error("ZUSE_SANDBOX_HTTPS_HOSTS requires exact hostnames.");
+  const mode = env.ZUSE_SANDBOX_NETWORK ?? "developer";
+  if (!["offline", "developer", "custom"].includes(mode)) throw new Error("ZUSE_SANDBOX_NETWORK must be offline, developer or custom.");
+  const extra = (env.ZUSE_SANDBOX_HTTPS_HOSTS ?? "").split(",").map(host => host.trim().toLowerCase()).filter(Boolean);
+  if (extra.length > 64 || extra.some(host => host.length > 253 || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(host)))
+    throw new Error("ZUSE_SANDBOX_HTTPS_HOSTS requires up to 64 exact hostnames.");
+  const sandboxHosts = mode === "offline" ? [] : [...new Set(mode === "developer" ? ["registry.npmjs.org", ...extra] : extra)];
   return { assetHosts, sandboxHosts, searchKey: braveKey || tavilyKey, searchProvider: braveKey || !tavilyKey ? "brave" : "tavily", blockedHosts: [...blockedHosts],
     timeoutMs: integer("ZUSE_WEB_TIMEOUT_MS", 10000, 30000), maxBytes: integer("ZUSE_WEB_MAX_BYTES", 2097152, 4194304),
     maxChars: integer("ZUSE_WEB_MAX_CHARS", 12000, 24000), hourlyRequests: integer("ZUSE_WEB_HOURLY_REQUESTS", 60, 10000),
