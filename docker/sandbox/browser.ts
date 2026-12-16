@@ -27,18 +27,24 @@ async function run(name: string, args: Record<string, string>) {
     case "browser_open": {
       const url = new URL(args.url!);
       if (!local(url)) throw new Error("Only sandbox localhost HTTP URLs are allowed.");
-      const command = args.command || `python3 -m http.server ${url.port || 80} --bind 127.0.0.1`;
-      const server = spawn("bash", ["-c", command], { stdio: ["ignore", "pipe", "pipe"] });
       let output = "";
-      for (const stream of [server.stdout, server.stderr]) stream.on("data", chunk => { output = (output + chunk).slice(-1500); });
-      const deadline = Date.now() + 15000;
+      function launch(command: string) {
+        const server = spawn("bash", ["-c", command], { stdio: ["ignore", "pipe", "pipe"] });
+        for (const stream of [server.stdout, server.stderr]) stream.on("data", chunk => { output = (output + chunk).slice(-1500); });
+        return server;
+      }
+      // Without a command, try the running app first. A cold compilation can
+      // take much longer than binding the port. Only fall back on refusal.
+      let server = args.command ? launch(args.command) : undefined;
+      const deadline = Date.now() + 45000;
       for (;;) {
         try {
-          const response = await page.goto(url.href, { waitUntil: "domcontentloaded", timeout: 15000 });
+          const response = await page.goto(url.href, { waitUntil: "domcontentloaded", timeout: Math.max(1, deadline - Date.now()) });
           return `HTTP ${response?.status()} ${page.url()} – ${await page.title()}`;
         } catch (error) {
-          if (server.exitCode !== null || Date.now() >= deadline || !String(error).includes("ERR_CONNECTION_REFUSED"))
+          if (server?.exitCode != null || Date.now() >= deadline || !String(error).includes("ERR_CONNECTION_REFUSED"))
             throw new Error(`${error}\n${output}`);
+          server ??= launch(`python3 -m http.server ${url.port || 80} --bind ${url.hostname === "[::1]" ? "::1" : "127.0.0.1"}`);
           await delay(250);
         }
       }

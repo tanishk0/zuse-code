@@ -3,7 +3,11 @@ import { readdirSync, readFileSync } from "node:fs";
 const action = process.argv[2];
 const signal = action === "pause" ? "SIGSTOP" : action === "resume" ? "SIGCONT" : "SIGKILL";
 const main = Number(readFileSync("/proc/1/task/1/children", "utf8").split(" ")[0]);
-const keep = new Set(process.argv.slice(3).map(Number));
+const managed = process.argv.slice(3);
+const keep = new Set(managed.filter(arg => !arg.startsWith("idle:")).map(Number));
+// An idle terminal owns only its helper and Bash. Any children left by
+// the completed command must still be swept, including background jobs.
+const idle = new Set(managed.filter(arg => arg.startsWith("idle:")).map(arg => Number(arg.slice(5))));
 for (let pass = 0; pass < 2; pass++) {
   const parents = new Map<number, number>();
   for (const name of readdirSync("/proc")) {
@@ -17,7 +21,7 @@ for (let pass = 0; pass < 2; pass++) {
   for (const pid of parents.keys()) {
     let root = pid;
     while (parents.has(root) && !keep.has(root)) root = parents.get(root)!;
-    if (signal === "SIGKILL" && keep.has(root)) continue;
+    if (signal === "SIGKILL" && (keep.has(root) || idle.has(pid) || idle.has(parents.get(pid)!))) continue;
     try { process.kill(pid, signal); }
     catch (error: any) { if (error.code !== "ESRCH") throw error; }
   }

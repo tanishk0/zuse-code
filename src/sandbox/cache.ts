@@ -22,7 +22,8 @@ export class SandboxCache {
 
   async take(checkpoint: string, restore: () => Promise<string>) {
     const { client, host, id, token } = this;
-    const row = (await client.query("SELECT *, now()-idle_since < interval '7 days' AS fresh FROM sandbox_cache WHERE session_id=$1 AND host=$2", [id, host])).rows[0];
+    const row = (await client.query(`SELECT *, now()-idle_since < interval '7 days' AS fresh,
+      now()-idle_since < interval '10 minutes' AS resumable FROM sandbox_cache WHERE session_id=$1 AND host=$2`, [id, host])).rows[0];
     const previous = row && container(id, row.token);
     const live = warm.get(previous);
     warm.delete(previous);
@@ -38,7 +39,7 @@ export class SandboxCache {
     await client.query(`INSERT INTO sandbox_cache(session_id,host,token) VALUES($1,$2,$3)
       ON CONFLICT(session_id,host) DO UPDATE SET token=$3,checkpoint_id=NULL,stage='warm',idle_since=now()`, [id, host, token]);
     const restart = reuse && row.stage !== "cache";
-    if (restart && live && await live.wake(container(id, token)).catch(() => false)) return live;
+    if (restart && row.stage === "warm" && row.resumable && live && await live.wake(container(id, token)).catch(() => false)) return live;
     const archive = await restore();
     if (restart) {
       try {
