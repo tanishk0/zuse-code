@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -17,7 +18,7 @@ from uuid import uuid4
 from dotenv import load_dotenv
 from filelock import FileLock
 
-from .report import generate, read_json, display_time, display_number, task_name
+from .report import classify, generate, read_json, display_time, display_number, task_name
 from .runtime import ROOT, CACHE, prepare_runtime, sha256
 
 RUNS = ROOT / "evals/runs"
@@ -64,10 +65,32 @@ def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT).decode("utf-8")
 
 
-def current_source_hash():
+def current_source_hash(overrides=None):
     hashes = {relative: sha256(ROOT / relative) for relative in git("ls-files", "--cached", "--others", "--exclude-standard").splitlines()
               if (ROOT / relative).is_file() and not relative.startswith("evals/runs/")}
+    if overrides:
+        hashes.update(overrides)
     return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+
+
+def matches_source(manifest):
+    if current_source_hash() == manifest["source_hash"]:
+        return True
+    # Pre-retry manifests hashed the whole checkout, including documentation.
+    # Reconstruct only the three files changed by this CLI upgrade. Every other
+    # byte (including any uncommitted agent changes) must still match.
+    if manifest.get("supports_retry_failed"):
+        return False
+    commit = manifest.get("harness_commit", "")
+    if not re.fullmatch("[0-9a-f]{40}", commit):
+        return False
+    overrides = {}
+    for path in ("evals/zuse_harbor/runner.py", "evals/tests/test_runner.py", "evals/README.md"):
+        data = subprocess.check_output(["git", "show", f"{commit}:{path}"], cwd=ROOT)
+        if path.endswith(".md") and b"\r\n" in (ROOT / path).read_bytes():
+            data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        overrides[path] = hashlib.sha256(data).hexdigest()
+    return current_source_hash(overrides) == manifest["source_hash"]
 
 
 def model_settings():
@@ -160,6 +183,7 @@ async def new_run(args):
         "runtime_sha256": sha256(runtime) if runtime else None}
     # Comparisons need results and version identifiers, not a copy of the project.
     manifest["source_hash"] = current_source_hash()
+    manifest["supports_retry_failed"] = True
     manifest["source_retention"] = "metadata-only"
     if curated:
         manifest["curated_suite"] = {"name": "Zuse Eval v1", "catalog_sha256": sha256(CATALOG)}
@@ -254,14 +278,55 @@ async def new_run(args):
     await execute_run(run_dir)
 
 
-async def execute_run(run_dir):
+def failed_trials(run_dir, benchmarks, limit=None):
+    candidates = []
+    for benchmark in benchmarks:
+        name = benchmark["name"]
+        for path in (run_dir / "harbor" / name).glob("*/result.json"):
+            result = read_json(path)
+            if not result.get("reward_valid") and classify(result) == "infrastructure":
+                candidates.append((result.get("finished_at") or "", path.parent))
+    return [trial for _, trial in sorted(candidates)[:limit]]
+
+
+@contextmanager
+def archive_failures(run_dir, trials):
+    """Keep one live result per task. Restore retries that never finished."""
+    moved = {}
+    try:
+        for trial in trials:
+            task = Path(read_json(trial / "config.json")["task"]["path"])
+            if task in moved:
+                raise ValueError(f"Multiple failed trials for {task}")
+            archive = run_dir / "failed-attempts" / trial.parent.name / f"{trial.name}-{uuid4().hex[:8]}"
+            archive.parent.mkdir(parents=True, exist_ok=True)
+            trial.rename(archive)
+            moved[task] = (trial, archive)
+        yield moved.keys()
+    finally:
+        if moved:
+            job_dir = next(iter(moved.values()))[0].parent
+            for result in job_dir.glob("*/result.json"):
+                config = result.parent / "config.json"
+                if config.exists():
+                    task = Path(read_json(config)["task"]["path"])
+                    if task in moved:
+                        if (read_json(result).get("exception_info") or {}).get("exception_type") == "CancelledError":
+                            result.parent.rename(moved[task][1].with_name(f"cancelled-{uuid4().hex}"))
+                        else:
+                            del moved[task]
+            for trial, archive in moved.values():
+                archive.rename(trial)
+
+
+async def execute_run(run_dir, *, retry_failed=False, limit=None):
     from harbor.job import Job
     from harbor.models.job.config import JobConfig
 
     manifest = read_json(run_dir / "manifest.json")
     if manifest.get("status") != "ready":
         raise ValueError("Experiment preparation did not finish; retain its evidence and start a new run.")
-    if current_source_hash() != manifest["source_hash"]:
+    if not matches_source(manifest):
         raise ValueError("Source changed since this experiment was created. Restore it or start a new experiment.")
     if manifest["harbor_version"] != importlib.metadata.version("harbor"):
         raise ValueError("Harbor version differs from the saved experiment.")
@@ -270,8 +335,15 @@ async def execute_run(run_dir):
     limits = manifest["execution_limits"]
     # Older experiments retain their original unbatched execution policy.
     pacer = TaskBatchPacer(limits["batch_size"], limits["batch_interval_seconds"]) if limits.get("batch_size") else None
+    retries = failed_trials(run_dir, manifest["benchmarks"], limit) if retry_failed else []
+    if retry_failed:
+        print(f"Retrying {len(retries)} infrastructure failures in {run_dir.name}.", flush=True)
     try:
         for benchmark in manifest["benchmarks"]:
+            job_dir = run_dir / "harbor" / benchmark["name"]
+            selected = [trial for trial in retries if trial.parent == job_dir]
+            if retry_failed and not selected:
+                continue
             if sha256(run_dir / f"{benchmark['name']}.config.json") != benchmark["config_sha256"]:
                 raise ValueError("Saved Harbor configuration changed. Start a new experiment.")
             for task in benchmark["tasks"]:
@@ -279,7 +351,6 @@ async def execute_run(run_dir):
                     raise ValueError("A frozen benchmark task was modified.")
             config = JobConfig.model_validate(read_json(run_dir / f"{benchmark['name']}.config.json"))
             # Harbor may remove incomplete/cancelled attempts when resuming. Keep their original evidence first.
-            job_dir = run_dir / "harbor" / benchmark["name"]
             for trial in job_dir.glob("*") if job_dir.exists() else []:
                 if trial.is_dir():
                     result_file = trial / "result.json"
@@ -287,11 +358,20 @@ async def execute_run(run_dir):
                     if interrupted:
                         backup = run_dir / "interrupted-attempts" / benchmark["name"] / f"{trial.name}-{uuid4().hex[:8]}"
                         shutil.copytree(trial, backup)
-            print(f"Starting/resuming {benchmark['name']}: {len(benchmark['tasks'])} tasks", flush=True)
-            job = await Job.create(config)
-            if pacer:
-                job.on_trial_started(pacer.before_trial)
-            await job.run()
+            count = len(selected) if retry_failed else len(benchmark["tasks"])
+            print(f"Starting/resuming {benchmark['name']}: {count} tasks", flush=True)
+            with archive_failures(run_dir, selected) as targets:
+                job = await Job.create(config)
+                if retry_failed:
+                    # Harbor 0.28 reconciles the full locked plan on create. Restrict
+                    # only the execution queue so unstarted tasks stay untouched.
+                    pending = [t for t in job._remaining_trial_configs if t.task.path in targets]
+                    if len(pending) != len(targets):
+                        raise ValueError("Failed trials do not match the saved Harbor plan.")
+                    job._remaining_trial_configs = pending
+                if pacer:
+                    job.on_trial_started(pacer.before_trial)
+                await job.run()
     finally:
         summary = generate(run_dir)
         print_summary(summary, run_dir)
@@ -317,10 +397,14 @@ def main():
     run.add_argument("--baseline")
     run.add_argument("--limit", type=int)
     run.add_argument("--agent", choices=["zuse", "oracle", "nop"], default="zuse")
-    for name in ("resume", "report"):
-        command = commands.add_parser(name)
-        command.add_argument("run_id")
+    commands.add_parser("report").add_argument("run_id")
+    resume = commands.add_parser("resume")
+    resume.add_argument("run_id")
+    resume.add_argument("--retry-failed", action="store_true", help="Only retry unscored infrastructure failures in this run.")
+    resume.add_argument("--limit", type=positive_integer, help="Retry at most this many failures, oldest first.")
     args = parser.parse_args()
+    if args.command == "resume" and args.limit and not args.retry_failed:
+        resume.error("--limit requires --retry-failed")
     CACHE.mkdir(parents=True, exist_ok=True)
     try:
         if args.command == "prepare-runtime":
@@ -343,7 +427,8 @@ def main():
             # Concurrency 1 applies across evaluator invocations, not just within one Harbor job.
             with FileLock(CACHE / "evaluation.lock", timeout=0):
                 require_docker()
-                asyncio.run(new_run(args) if args.command == "run" else execute_run(validate_run_id(args.run_id)))
+                asyncio.run(new_run(args) if args.command == "run" else execute_run(
+                    validate_run_id(args.run_id), retry_failed=args.retry_failed, limit=args.limit))
     except (Exception, KeyboardInterrupt) as error:
         print(f"Evaluation stopped: {error}", file=sys.stderr)
         raise SystemExit(1) from error

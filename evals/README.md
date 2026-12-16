@@ -13,8 +13,10 @@ npm run eval -- check
 
 The first Zuse run prepares a shared Linux tool runtime. It is cached for later runs.
 The controller exposes the six file tools plus Zuse's production `exec_command`
-and `write_stdin`. A task-local process keeps up to three interactive commands
-alive between calls, including while other tools run. Harbor owns the workspace,
+and `write_stdin`. Default calls reuse Bash across commands, including the
+working directory, variables and functions. Use `isolated: true` for a fresh
+process. A task-local process keeps up to three running commands alive between
+calls, including while other tools run. Harbor owns the workspace,
 prepared dependencies, network policy and deadline. The process guard removes
 rollout processes before verification. Browser, package proxy, GitHub and session
 recovery workflows are covered separately by application tests.
@@ -71,10 +73,16 @@ Metrics: success, reward, execution time, input/output tokens, model/tool calls,
 ```powershell
 npm run eval -- report <run-id>
 npm run eval -- resume <run-id>
+npm run eval -- resume <run-id> --retry-failed
+npm run eval -- resume <run-id> --retry-failed --limit 32
 npm run eval -- run --label next-version --baseline <run-id>
 ```
 
 Reports automatically compare with earlier compatible runs. Resume skips completed tasks and requires the same code, model, tasks and configuration. After changing the agent, start a new run. Keep its shared runtime cache if it may need resuming. Source copies, provider request journals and duplicate event logs are not saved.
+
+Once the original process exits, use `resume --retry-failed` to rerun only infrastructure failures without a valid score. This leaves unstarted tasks, valid scores (including zero), agent timeouts, and grader and configuration errors alone. The optional `--limit` picks the oldest failures across all benchmarks. Each invocation selects from the current results, so the set can change after a retry.
+
+Retries start each selected task from scratch and use model calls. The same run's `summary.json` and `comparison.md` show one result per task, using the latest completed attempt. Superseded trial folders are kept under `failed-attempts/` and excluded from report totals. If interrupted normally, unfinished retries retain the prior failure. Use plain `resume` separately to finish unstarted tasks.
 
 QuixBugs grader revision 2 compares the submitted fix with a protected original, rather than the agent's editable working file. Historical run results stay unchanged. Corrected task hashes differ, so establish a fresh baseline instead of treating old and new grading as directly comparable.
 

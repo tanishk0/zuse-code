@@ -107,6 +107,67 @@ class Batching(unittest.IsolatedAsyncioTestCase):
                 runner.interval_seconds(value)
 
 
+class RetryFailures(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.job = self.root / "harbor" / "fixture"
+        self.tasks = [self.root / "tasks" / "fixture" / str(i) for i in range(8)]
+        self.benchmark = {"name": "fixture", "tasks": []}
+        for i, error in enumerate(["ZuseInfrastructureError", "ZuseAgentError", "AgentTimeoutError",
+                                   "VerifierError", "ZuseConfigurationError", "ZuseInfrastructureError",
+                                   "UnicodeDecodeError"]):
+            self.record(str(i), i, error, valid=i in (1, 5))
+
+    def record(self, name, index, error=None, valid=True):
+        trial = self.job / name
+        trial.mkdir(parents=True)
+        (trial / "config.json").write_text(json.dumps({"task": {"path": str(self.tasks[index])}}))
+        (trial / "result.json").write_text(json.dumps({"reward_valid": valid,
+            "finished_at": f"2026-10-01T00:00:0{7-index}Z",
+            "exception_info": {"exception_type": error} if error else None}))
+
+    def test_oldest_first_and_restore_after_interruption(self):
+        selected = runner.failed_trials(self.root, [self.benchmark])
+        self.assertEqual(selected, [self.job / "6", self.job / "0"])
+        self.assertEqual(runner.failed_trials(self.root, [self.benchmark], 1), selected[:1])
+        with self.assertRaises(asyncio.CancelledError):
+            with runner.archive_failures(self.root, selected):
+                self.record("cancelled", 6, "CancelledError", False)
+                raise asyncio.CancelledError
+        self.assertEqual(runner.failed_trials(self.root, [self.benchmark]), selected)
+        self.assertFalse((self.job / "cancelled").exists())
+
+    async def test_retry_only_and_merge(self):
+        config = self.root / "fixture.config.json"
+        config.write_text(json.dumps({"job_name": "fixture", "jobs_dir": str(self.root / "harbor"),
+            "tasks": [{"path": str(path)} for path in self.tasks], "agents": [{"name": "nop"}]}))
+        self.benchmark["config_sha256"] = runner.sha256(config)
+        (self.root / "manifest.json").write_text(json.dumps({"status": "ready", "source_hash": "fixture",
+            "harbor_version": runner.importlib.metadata.version("harbor"), "agent": "nop",
+            "execution_limits": {}, "benchmarks": [self.benchmark]}))
+        before = {f: f.read_bytes() for f in self.job.glob("*/result.json") if f.parent.name != "6"}
+        job = SimpleNamespace(_remaining_trial_configs=[
+            SimpleNamespace(task=SimpleNamespace(path=self.tasks[i])) for i in (6, 7)])
+
+        async def run():
+            self.assertEqual([t.task.path for t in job._remaining_trial_configs], [self.tasks[6]])
+            self.record("replacement", 6)
+
+        job.run = run
+        with patch.object(runner, "current_source_hash", return_value="fixture"), \
+                patch("harbor.job.Job.create", new=AsyncMock(return_value=job)), \
+                patch.object(runner, "generate") as generate, patch.object(runner, "print_summary"):
+            await runner.execute_run(self.root, retry_failed=True, limit=1)
+            generate.assert_called_once_with(self.root)
+        self.assertEqual(runner.failed_trials(self.root, [self.benchmark]), [self.job / "0"])
+        self.assertEqual(len(list(self.job.glob("*/result.json"))), 7)
+        self.assertEqual(len(list(self.root.glob("failed-attempts/fixture/6-*/result.json"))), 1)
+        for path, data in before.items():
+            self.assertEqual(path.read_bytes(), data)
+
+
 class Retention(unittest.TestCase):
     def test_unavailable_docker_has_actionable_error(self):
         with patch.object(runner.subprocess, "check_output", side_effect=FileNotFoundError):
