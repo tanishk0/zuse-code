@@ -252,7 +252,9 @@ export class DockerSandbox {
       if (stopReason) return;
       stopReason = reason;
       if (browsing) this.closeBrowser();
-      else if (!reading) this.resetServices();
+      // Remove only the interrupted terminal before collecting the PIDs to
+      // keep. File tools have no managed shell or preview to tear down.
+      if (shell) transport.abort();
       cleanup ??= this.controlTools().catch(async (error) => {
         await this.disable();
         throw error;
@@ -273,7 +275,7 @@ export class DockerSandbox {
         if ((name === "exec_command") !== ("cmd" in args)) throw new Error("Invalid shell arguments.");
         const env = await this.shellEnvironment(gateway);
         if (stopReason) throw new Error(stopReason);
-        const command = await this.shell.run(this.name, args, text => onUpdate?.({ content: [{ type: "text", text }], details: {} }), env, signal);
+        const command = await this.shell.run(this.name, args, text => onUpdate?.({ content: [{ type: "text", text }], details: {} }), env, transport.signal);
         if (stopReason) throw new Error(stopReason);
         if (command.installed) {
           await dependencyState(this.name, "mark", {}, signal);

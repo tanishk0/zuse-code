@@ -355,15 +355,23 @@ test("cancellation and tool deadlines kill commands and leave the workspace usab
   let sandbox: DockerSandbox | undefined;
   try {
     sandbox = await DockerSandbox.create(directory, { toolTimeoutMs: 5000 });
+    const pid = text(await sandbox.execute("exec_command", { cmd: "export LABEL=kept; echo $$" })).trim().split("\n").at(-1);
+    const waiting = await sandbox.execute("exec_command", { cmd: "read line; echo received-$line", isolated: true, yield_time_ms: 100 });
+    const { session_id } = waiting.details as { session_id: number };
+    assert.ok(session_id);
     const controller = new AbortController();
     let sawReady = false;
     await assert.rejects(sandbox.execute("exec_command", {
-      cmd: "echo ready; (sleep 1; echo leaked > /workspace/leaked.txt) >/dev/null 2>&1 & sleep 30",
+      cmd: "echo ready; (sleep 1; echo leaked > /workspace/leaked.txt) >/dev/null 2>&1 & sleep 30", isolated: true,
     }, controller.signal, (partial) => {
       if (text(partial).includes("ready")) { sawReady = true; controller.abort(); }
     }), /cancelled/);
     assert.ok(sawReady);
-    await assert.rejects(sandbox.execute("exec_command", { cmd: "sleep 30" }), /timed out/);
+    assert.deepEqual(sandbox.shellIds, [session_id]);
+    await assert.rejects(sandbox.execute("exec_command", { cmd: "sleep 30", isolated: true }), /timed out/);
+    assert.deepEqual(sandbox.shellIds, [session_id]);
+    assert.match(text(await sandbox.execute("write_stdin", { session_id, chars: "ok\n" })), /received-ok/);
+    assert.equal(text(await sandbox.execute("exec_command", { cmd: 'echo "$LABEL:$$"' })), '{"exit_code":0}\nkept:' + pid + '\n');
     assert.match(text(await sandbox.execute("exec_command", { cmd: "test ! -f leaked.txt && echo clean" })), /clean/);
     // Detached children from successful commands must not persist either.
     await sandbox.execute("exec_command", { cmd: "(sleep 1; echo leaked > /workspace/leaked.txt) >/dev/null 2>&1 & echo background-started" });

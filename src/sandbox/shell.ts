@@ -91,13 +91,17 @@ export class ShellSessions {
     if (!job) throw new Error("Shell session expired or unknown. Open sessions: " + (this.ids.join(", ") || "none"));
     let output = "", truncated = false, exit_code: number | null = null;
     let reusable = false, workspaceRoot = false;
+    const cancel = () => this.close(id);
+    signal?.addEventListener("abort", cancel, { once: true });
     try {
+      signal?.throwIfAborted(); // Helper startup may have raced cancellation.
       if (chars === "\u0003") exit_code = 130;
       else {
         const deadline = Date.now() + wait;
         do {
           signal?.throwIfAborted();
           const chunk = await job.request<Chunk>({ command, chars, wait: Math.min(500, deadline - Date.now()) });
+          signal?.throwIfAborted();
           command = undefined;
           chars = "";
           reusable = chunk.reusable;
@@ -110,6 +114,7 @@ export class ShellSessions {
         } while (exit_code === null && Date.now() < deadline);
       }
     } catch (error) { this.close(id); throw error; }
+    finally { signal?.removeEventListener("abort", cancel); }
     if (exit_code !== null) {
       if (reusable) {
         job.idle = true;
