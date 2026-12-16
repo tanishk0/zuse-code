@@ -12,6 +12,8 @@ const paths: Record<string, string> = {
   branch:
     "M6 8v8M18 8v2a6 6 0 0 1-6 6H6M9 5a3 3 0 1 1-6 0 3 3 0 0 1 6 0M21 5a3 3 0 1 1-6 0 3 3 0 0 1 6 0M9 19a3 3 0 1 1-6 0 3 3 0 0 1 6 0",
   panel: "M3 4h18v16H3zM14 4v16",
+  history: "M3 4v6h6M3 10a9 9 0 1 1 2 8M12 7v5l3 2",
+  pull: "M6 8v8M18 16V9a4 4 0 0 0-4-4h-2m3-3-3 3 3 3M9 5a3 3 0 1 1-6 0 3 3 0 0 1 6 0M9 19a3 3 0 1 1-6 0 3 3 0 0 1 6 0M21 19a3 3 0 1 1-6 0 3 3 0 0 1 6 0",
   chat: "M4 4h16v12H9l-5 4z",
   close: "m6 6 12 12M6 18 18 6",
   stop: "M6 6h12v12H6z",

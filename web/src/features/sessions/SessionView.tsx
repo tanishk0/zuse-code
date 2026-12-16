@@ -13,6 +13,7 @@ import { ReviewPanel } from "../reviews/ReviewPanel";
 import { QuestionForm } from "./components/QuestionForm";
 import { Timeline } from "./Timeline";
 import { useSession } from "./hooks/useSession";
+import { busyPublication } from "../../types";
 
 type Version = { id: string; reason: string; created_at: string };
 
@@ -32,7 +33,7 @@ export function SessionView({
     { session, runs, events, questions, publications, live, refresh } = data;
   const [instruction, setInstruction] = useState(""),
     [answer, setAnswer] = useState("");
-  const [reviewing, setReviewing] = useState(false),
+  const [reviewing, setReviewing] = useState<"changes" | "pr">(),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(initialError ?? ""),
     [stopping, setStopping] = useState(false);
@@ -65,9 +66,9 @@ export function SessionView({
     anchor.current = { turn, top: turn.offsetTop };
   }, [runs[0]?.id, data.hasOlder]);
   useLayoutEffect(() => {
-    if (pinned.current && timeline.current)
+    if (!reviewing && pinned.current && timeline.current)
       timeline.current.scrollTop = timeline.current.scrollHeight;
-  }, [events, runs.length, question?.id]);
+  }, [events, runs.length, question?.id, reviewing]);
   useEffect(() => {
     setStopping(false);
   }, [live?.id, question?.id]);
@@ -96,6 +97,7 @@ export function SessionView({
     const value = instruction.trim();
     await perform(async () => {
       await submitInstruction(id, value, draft.images);
+      setReviewing(undefined);
       draft.replace([]);
       setInstruction("");
       pinned.current = true;
@@ -113,8 +115,24 @@ export function SessionView({
         )}
       </div>
     );
+  const published = publications.find((p) => p.pr_url);
+  const latestPublication = publications.find(
+    (p) => p.status !== "awaiting_approval",
+  );
+  const publishing = publications.some(busyPublication);
+  const prLabel = published ? "Update PR" : "Create PR";
+  const hasDraft =
+    last?.status === "completed" &&
+    !session.recovery &&
+    events[last.id]?.some(
+      (e) =>
+        e.type === "tool.completed" &&
+        e.payload.name === "preparePullRequest" &&
+        !e.payload.isError,
+    );
+  const blocked = !!live || !!question || busy || !session.checkpoint_id;
   return (
-    <div className={`session-layout ${reviewing ? "reviewing" : ""}`}>
+    <div className="session-layout">
       <main className="chat-pane">
         <header className="session-header">
           <div className="session-title">
@@ -122,11 +140,24 @@ export function SessionView({
             <span className="muted small">
               <Icon name="branch" />
               {session.repository?.fullName ?? session.workspace_ref}{" "}
-              <span className="separator">/</span>{" "}
-              {session.repository?.baseBranch ?? "workspace"}
+              {session.repository?.taskBranch && (
+                <span
+                  className="branch-name"
+                  title={session.repository.taskBranch}
+                >
+                  {session.repository.taskBranch.slice(0, 13)} →{" "}
+                  {session.repository.baseBranch}
+                </span>
+              )}
               {session.repository?.issueNumber && (
-                <a href={`https://github.com/${session.repository.fullName}/issues/${session.repository.issueNumber}`}
-                  target="_blank" rel="noreferrer"> #{session.repository.issueNumber}</a>
+                <a
+                  href={`https://github.com/${session.repository.fullName}/issues/${session.repository.issueNumber}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {" "}
+                  #{session.repository.issueNumber}
+                </a>
               )}
             </span>
           </div>
@@ -143,15 +174,33 @@ export function SessionView({
               })
             }
           >
+            <Icon name="history" />
             History
           </button>
           <button
-            className={`quiet ${reviewing ? "selected" : ""}`}
-            onClick={() => setReviewing((v) => !v)}
+            className={`quiet ${reviewing === "changes" ? "selected" : ""}`}
+            aria-expanded={reviewing === "changes"}
+            disabled={blocked && !reviewing}
+            onClick={() =>
+              setReviewing(reviewing === "changes" ? undefined : "changes")
+            }
           >
             <Icon name="panel" />
             Review
           </button>
+          {session.repository && (
+            <button
+              className="quiet pr-action"
+              disabled={blocked || publishing}
+              aria-expanded={reviewing === "pr"}
+              onClick={() =>
+                setReviewing(reviewing === "pr" ? undefined : "pr")
+              }
+            >
+              <Icon name="pull" />
+              {publishing ? "Publishing…" : prLabel}
+            </button>
+          )}
         </header>
         {history && (
           <Modal
@@ -167,7 +216,7 @@ export function SessionView({
                     target,
                     expected: history.expected,
                   });
-                  setReviewing(false);
+                  setReviewing(undefined);
                   setHistory(undefined);
                 });
               }}
@@ -264,6 +313,54 @@ export function SessionView({
               </div>
             )}
             <Timeline runs={runs} events={events} questions={questions} />
+            {reviewing ? (
+              <ReviewPanel
+                session={session}
+                disabled={blocked}
+                publications={publications}
+                preparing={reviewing === "pr"}
+                setPreparing={(value) => setReviewing(value ? "pr" : "changes")}
+                refreshed={refresh}
+                close={() => setReviewing(undefined)}
+              />
+            ) : (
+              session.repository && (
+                <div className="row pr-status small">
+                  {published && (
+                    <a href={published.pr_url} target="_blank" rel="noreferrer">
+                      Open PR ↗
+                    </a>
+                  )}
+                  {latestPublication?.status === "failed" && !blocked && (
+                    <button
+                      className="quiet"
+                      onClick={() => setReviewing("changes")}
+                    >
+                      Publishing failed · View details
+                    </button>
+                  )}
+                  {publishing ? (
+                    <span role="status">Publishing to GitHub…</span>
+                  ) : (
+                    hasDraft &&
+                    !blocked &&
+                    !publications.some(
+                      (p) =>
+                        p.status === "succeeded" &&
+                        p.created_at >= last.created_at,
+                    ) && (
+                      <button
+                        className="quiet"
+                        onClick={() => setReviewing("pr")}
+                      >
+                        <Icon name="pull" />
+                        Review PR draft
+                      </button>
+                    )
+                  )}
+                </div>
+              )
+            )}
             {live && (
               <div className="working">
                 <span className="status-dot running" />
@@ -392,18 +489,6 @@ export function SessionView({
           </div>
         </div>
       </main>
-      {reviewing && (
-        <ReviewPanel
-          session={session}
-          disabled={!!live}
-          publications={publications}
-          refreshed={() => {
-            refresh();
-            updated();
-          }}
-          close={() => setReviewing(false)}
-        />
-      )}
     </div>
   );
 }
