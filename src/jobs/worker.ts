@@ -6,7 +6,7 @@ import type { AgentEvent, RunStatus } from "../events.js";
 import { transaction } from "../db/database.js";
 import { HttpError, Repository } from "../db/repository.js";
 import { PostgresSessionStore } from "../sessions/postgres-store.js";
-import { SavedSession } from "../sessions/session.js";
+import { canPark, SavedSession } from "../sessions/session.js";
 import { SandboxCache, sweepSandboxes } from "../sandbox/cache.js";
 import { DockerSandbox } from "../sandbox/docker.js";
 import { ObjectStorage } from "../storage/s3.js";
@@ -17,9 +17,10 @@ import { appendFencedEvent, claimRun, finishRun, renewRun } from "./runs.js";
 import { Budgets } from "../quotas/budgets.js";
 import { modelGateway } from "../quotas/gateway.js";
 import type { GitHubRepositories, RepositorySource } from "../github/repositories.js";
-import { trustedTools } from "../tools/trusted.js";
+import { pullRequestDraft, trustedTools } from "../tools/trusted.js";
 import { WebService } from "../web/service.js";
 import { workerHealthKey } from "./health.js";
+import { databaseFailure, monitorLease } from "./heartbeat.js";
 
 export class AgentWorker {
   readonly id = randomUUID();
@@ -123,6 +124,7 @@ export class AgentWorker {
     const store = await PostgresSessionStore.open(this.repository, this.objects, row.session_id, row.owner_id);
     if (this.closing) { await store.close(); throw new Error("Worker is shutting down before execution claim."); }
     let claimed: Awaited<ReturnType<typeof claimRun>>;
+    const claimedAt = performance.now();
     try { claimed = await claimRun(store, id, this.id, this.settings.executionHost, this.settings.leaseMs); }
     catch (error) { await store.close(); throw error; }
     if (!claimed) { await store.close(); return; }
@@ -131,7 +133,6 @@ export class AgentWorker {
     if (this.closing) controller.abort();
     let lost = false;
     let stopReason: RunStatus | undefined;
-    let polling = false;
     let status: RunStatus = "failed";
     let failure: string | undefined;
     let selected: AgentConfig | undefined;
@@ -139,19 +140,28 @@ export class AgentWorker {
     let closingStore = false;
     let events: Promise<void> = Promise.resolve();
     const stop = (reason: RunStatus) => { stopReason ??= reason; controller.abort(); };
-    const heartbeat = setInterval(() => {
-      if (polling) return; polling = true;
-      void (async () => {
-        if (!closingStore) store.assertOwned();
-        const lease = await renewRun(this.repository, id, token, this.settings.leaseMs);
-        if (!lease) throw new Error("Lease lost.");
-        if (lease.cancel_requested) stop("cancelled");
-      })().catch(() => { lost = true; store.fenceOut(); stop("failed"); }).finally(() => { polling = false; });
-    }, 500);
+    const notice = (message: string) => this.notice(`Run ${id}: ${message}`);
+    const stopHeartbeat = monitorLease({
+      claimedAt, leaseMs: this.settings.leaseMs, notice,
+      assertOwned: () => { if (!closingStore) store.assertOwned(); },
+      renew: () => renewRun(this.repository, id, token, this.settings.leaseMs),
+      cancel: () => stop("cancelled"),
+      lose: reason => {
+        lost = true;
+        notice(reason);
+        store.fenceOut();
+        stop("failed");
+      },
+    });
     const append = (event: AgentEvent) => {
-      if (event.type === "run.finished") { failure = event.error; return; }
+      if (event.type === "run.finished") { failure ??= event.error; return; }
       events = events.then(() => appendFencedEvent(this.repository, id, token, event));
-      void events.catch(() => stop("failed"));
+      void events.catch(error => {
+        if (stopReason) return;
+        failure = "Run event persistence failed (" + databaseFailure(error).reason + ").";
+        notice(failure);
+        stop("failed");
+      });
     };
     try {
       if (row.repository) {
@@ -160,7 +170,11 @@ export class AgentWorker {
       }
       // Snapshot trusted deployment settings once. Rotation affects the next run, never an active one.
       selected = { ...this.model };
-      const trusted = trustedTools(this.repository, id, token, this.web, (file, bytes) => session!.saveAsset(file, bytes));
+      const trusted = trustedTools(this.repository, id, token, this.web, (file, bytes) => session!.saveAsset(file, bytes), controller.signal);
+      if (row.repository?.taskBranch) {
+        const head = await store.client.query("SELECT pr_url FROM publication_heads WHERE session_id=$1", [row.session_id]);
+        trusted.tools.push(pullRequestDraft(row.repository, head.rows[0]?.pr_url));
+      }
       const budgets = new Budgets(this.repository.pool);
       const limits = budgets.limits;
       const contextWindow = Math.min(selected.contextWindow, 32768);
@@ -181,13 +195,13 @@ export class AgentWorker {
       status = await session.prompt(row.instruction, append, controller.signal, id, images);
       await events;
     } catch (error) {
-      failure = error instanceof Error ? (selected?.apiKey ? error.message.split(selected.apiKey).join("[REDACTED]") : error.message) : "Worker execution failed.";
+      failure ??= error instanceof Error ? (selected?.apiKey ? error.message.split(selected.apiKey).join("[REDACTED]") : error.message) : "Worker execution failed.";
       status = "failed";
     } finally {
       let cleaned = false;
       closingStore = true;
       try {
-        const park = status === "completed" && !lost && !stopReason;
+        const park = canPark(status) && !lost && !stopReason && !controller.signal.aborted;
         if (session) await session.close(park); else await store.close();
         if (!park) await DockerSandbox.removeSessionContainer(row.session_id, token);
         cleaned = true;
@@ -198,10 +212,12 @@ export class AgentWorker {
         status = "failed";
       }
       await events.catch(() => {});
+      stopHeartbeat();
       try {
-        if (!lost && cleaned) await finishRun(this.repository, id, token, stopReason ?? status, failure);
+        if (!lost && cleaned && !await finishRun(this.repository, id, token, stopReason ?? status, failure))
+          notice("Run finalization rejected by the execution lease.");
       } finally {
-        clearInterval(heartbeat); this.controllers.delete(id);
+        this.controllers.delete(id);
         await store.close().catch(() => {});
       }
     }

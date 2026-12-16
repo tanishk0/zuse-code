@@ -96,6 +96,8 @@ export async function finishRun(repository: Repository, id: string, token: strin
         WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_expires_at>clock_timestamp() RETURNING id,status`, [id, token, status, error ?? null]);
       if (!result.rowCount) return false;
       const finalStatus = result.rows[0].status as RunStatus;
+      // Cancellation can race parking between the last heartbeat and finalization.
+      if (finalStatus === "cancelled") await client.query("UPDATE sandbox_cache SET checkpoint_id=NULL WHERE token=$1", [token]);
       if (finalStatus === "waiting_for_user") {
         const question = (await client.query(`UPDATE user_questions q SET status='pending',checkpoint_id=s.checkpoint_id
           FROM runs r JOIN sessions s ON s.id=r.session_id WHERE q.run_id=r.id AND r.id=$1 AND q.status='preparing' RETURNING q.id,q.question,q.options`, [id])).rows[0];

@@ -71,8 +71,8 @@ async function harness() {
     const creator = new SessionService(repository, objects, { ...model, timeoutMs }, new Map([["fixture", workspace]]));
     const row = await creator.create(owner, "fixture", "Durable worker test"); ids.push(row.id); return row.id as string;
   }
-  async function startWorker(source: AgentConfig | (() => AgentConfig) = model) {
-    const worker = new AgentWorker(repository, objects, source, settings); workers.push(worker); await worker.start(); return worker;
+  async function startWorker(source: AgentConfig | (() => AgentConfig) = model, notice?: (message: string) => void) {
+    const worker = new AgentWorker(repository, objects, source, settings, notice); workers.push(worker); await worker.start(); return worker;
   }
   const terminal = (id: string) => until(async () => { const row = await repository.run(id, owner); return ["queued", "running"].includes(row.status) ? undefined : row; });
   return { url: url.href, root, received, storage, model, settings, repository, objects, owner, service, app, responses, workers, ids,
@@ -92,6 +92,167 @@ async function harness() {
     } };
 }
 
+test("a model timeout preserves a direct shell installation and its package volume", { timeout: 150000 }, async () => {
+  const h = await harness();
+  const previous = process.env.ZUSE_MODEL_IDLE_TIMEOUT_MS;
+  const previousBudget = process.env.ZUSE_HOURLY_TOKENS;
+  try {
+    process.env.ZUSE_MODEL_IDLE_TIMEOUT_MS = "1500";
+    // Include a full uncertain reservation and the follow-up in the test allowance.
+    process.env.ZUSE_HOURLY_TOKENS = "100000";
+    h.settings.leaseMs = 30000;
+    await writeFile(join(h.root, "fixture", "package.json"), '{"name":"timeout-fixture","private":true}');
+    const id = await h.session();
+    await h.startWorker();
+    h.responses.push(
+      res => reply(res, { name: "exec_command", args: { cmd: "npm install is-number@7.0.0", yield_time_ms: 30000 } }),
+      res => {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write('data: {"id":"reply","model":"test","choices":[{"index":0,"delta":{"role":"assistant","content":"Checking."},"finish_reason":null}]}\n\n');
+      });
+    const first = await h.terminal(await h.service.start(h.owner, id, "Install a package and continue."));
+    assert.equal(first.status, "timed_out", first.error);
+    const firstEvents = await h.repository.events(first.id, h.owner);
+    assert.match(JSON.stringify(firstEvents), /added 1 package/);
+    const before = await dockerCommand(["inspect", "--format", "{{.Id}}", "zuse-session-" + id + "-" + first.lease_token]);
+    h.responses.push(res => reply(res, { name: "installDependencies", args: {} }),
+      res => reply(res, { name: "exec_command", args: { cmd: "node -p 'require(\"is-number\")(42)' && echo package-ready" } }),
+      res => reply(res));
+    const second = await h.terminal(await h.service.start(h.owner, id, "Verify without reinstalling."));
+    assert.equal(second.status, "completed", second.error);
+    assert.equal(await dockerCommand(["inspect", "--format", "{{.Id}}", "zuse-session-" + id + "-" + second.lease_token]), before);
+    const events = JSON.stringify(await h.repository.events(second.id, h.owner));
+    assert.match(events, /Reused installed npm dependencies/);
+    assert.match(events, /package-ready/);
+    assert.equal((await h.repository.pool.query("SELECT 1 FROM package_usage WHERE run_id=$1", [second.id])).rowCount, 0);
+  } finally {
+    if (previous === undefined) delete process.env.ZUSE_MODEL_IDLE_TIMEOUT_MS;
+    else process.env.ZUSE_MODEL_IDLE_TIMEOUT_MS = previous;
+    if (previousBudget === undefined) delete process.env.ZUSE_HOURLY_TOKENS;
+    else process.env.ZUSE_HOURLY_TOKENS = previousBudget;
+    await h.close();
+  }
+});
+
+test("cold Next.js preview installs dependencies, renders, and reuses the workspace on the next turn",
+  { skip: process.env.ZUSE_TEST_NEXT !== "1", timeout: 780000 }, async () => {
+  const h = await harness();
+  try {
+    const workspace = join(h.root, "fixture");
+    await mkdir(join(workspace, "pages"));
+    await writeFile(join(workspace, "package.json"), JSON.stringify({
+      name: "workspace-preview", private: true, scripts: { dev: "next dev" },
+      dependencies: { next: "16", react: "19", "react-dom": "19" },
+    }));
+    await writeFile(join(workspace, "pages/index.js"), "export default function Page(){return <h1>Sandbox preview ready</h1>}");
+    h.settings.leaseMs = 30000;
+    const id = await h.session();
+    // Fail one renewal during installation in this test's private schema. A sequence
+    // advances even when the transaction rolls back, so the next heartbeat succeeds.
+    await h.repository.pool.query(`
+      CREATE SEQUENCE renewal_attempt;
+      CREATE FUNCTION interrupt_once() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF EXISTS (SELECT 1 FROM events WHERE run_id=NEW.id AND type='tool.output'
+          AND payload->>'text' LIKE '%Downloading npm dependencies%') THEN
+          IF nextval('renewal_attempt')=1 THEN
+            RAISE EXCEPTION 'simulated transient failure' USING ERRCODE='40001';
+          END IF;
+        END IF;
+        RETURN NEW;
+      END $$;
+      CREATE TRIGGER transient_renewal BEFORE UPDATE OF heartbeat_at ON runs
+        FOR EACH ROW EXECUTE FUNCTION interrupt_once();`);
+    const notices: string[] = [];
+    await h.startWorker(h.model, message => notices.push(message));
+    const run = async (tools: { name: string; args: object }[]) => {
+      h.responses.push(...tools.map(tool => (res: ServerResponse) => reply(res, tool)), res => reply(res));
+      const runId = await h.service.start(h.owner, id, "Check preview and the workspace");
+      const row = await until(async () => {
+        const result = await h.repository.run(runId, h.owner);
+        return ["queued", "running"].includes(result.status) ? undefined : result;
+      }, 720000);
+      const events = (await h.repository.events(runId, h.owner)).map(e => e.payload);
+      const completed = events.filter(e => e.type === "tool.completed");
+      assert.equal(row.status, "completed", JSON.stringify({ error: row.error, completed }));
+      assert.equal(completed.length, tools.length);
+      assert.ok(completed.every(e => !e.isError), JSON.stringify(completed));
+      return events;
+    };
+    const preview = { name: "browser_open", args: { command: "npm run dev -- --port 3000", url: "http://localhost:3000/" } };
+    const first = await run([preview, { name: "browser_snapshot", args: {} }]);
+    assert.match(JSON.stringify(first), /Installing missing preview dependency: next/);
+    assert.match(JSON.stringify(first), /HTTP 200/);
+    assert.match(JSON.stringify(first), /Sandbox preview ready/);
+    assert.match(notices.join(" "), /40001.*renewal recovered/);
+    const usage = async () => (await h.repository.pool.query("SELECT coalesce(sum(requests),0)::int AS n FROM package_usage")).rows[0].n;
+    const downloads = await usage();
+    assert.ok(downloads > 0);
+    const second = await run([{ name: "installDependencies", args: {} },
+      { name: "exec_command", args: { cmd: "test -x node_modules/.bin/next && test -s package-lock.json && echo deps-retained" } },
+      { name: "browser_snapshot", args: {} }]);
+    assert.match(JSON.stringify(second), /Reused installed npm dependencies/);
+    assert.equal(await usage(), downloads, "a matching install must not access the registry again");
+    assert.match(JSON.stringify(second), /deps-retained/);
+    assert.match(JSON.stringify(second), /Sandbox preview ready/);
+  } finally { await h.close(); }
+});
+
+test("preview cleanup timeout replaces only the container and preserves the preceding shell edit", { timeout: 180000 }, async t => {
+  const h = await harness();
+  try {
+    const id = await h.session();
+    h.settings.leaseMs = 30000;
+    await h.startWorker();
+    let failCleanup = false;
+    let timeouts = 0;
+    // Simulate an unconfirmed docker exec after browser_open returns an error.
+    // Keep real Docker, storage, lease checks and the worker tool loop in use.
+    const prototype = DockerSandbox.prototype as unknown as { controlTools(action?: string): Promise<string> };
+    const control = prototype.controlTools;
+    t.mock.method(prototype, "controlTools", async function (this: DockerSandbox, action = "kill") {
+      if (failCleanup && action === "kill" && this.name.startsWith("zuse-session-" + id)) {
+        failCleanup = false;
+        timeouts++;
+        throw new Error("Docker operation timed out.");
+      }
+      return control.call(this, action);
+    });
+    const preview = (res: ServerResponse) => {
+      failCleanup = true;
+      reply(res, { name: "browser_open", args: { url: "https://example.com" } });
+    };
+    const edit = (res: ServerResponse) => reply(res, { name: "exec_command", args: {
+      cmd: "echo saved-before-preview > landing.txt; sleep 120", yield_time_ms: 500,
+    } });
+    const read = (res: ServerResponse) => reply(res, { name: "read", args: { path: "landing.txt" } });
+    h.responses.push(edit, preview, read, res => reply(res, { name: "exec_command", args: { cmd: "cat landing.txt" } }), res => reply(res));
+    const run = await h.service.start(h.owner, id, "Check preview recovery");
+    const row = await h.terminal(run);
+    assert.equal(row.status, "completed", row.error);
+    const results = (await h.repository.events(run, h.owner)).map(e => e.payload).filter(e => e.type === "tool.completed");
+    assert.equal(timeouts, 1);
+    assert.deepEqual(results.map(e => e.isError), [false, true, false, false]);
+    assert.match(results[1].text, /Docker operation timed out.*localhost.*Restored the workspace/s);
+    for (const result of results.slice(2)) assert.match(result.text, /saved-before-preview/);
+    assert.equal(h.requests(), 5);
+
+    // A second failure in one run stops the loop, leaving the session resumable.
+    h.responses.push(edit, preview, edit, preview);
+    const failed = await h.terminal(await h.service.start(h.owner, id, "Check recovery limit"));
+    assert.equal(failed.status, "failed");
+    assert.match(failed.error, /Continue in this session/);
+    assert.equal(h.requests(), 9);
+    assert.equal(timeouts, 3);
+    h.responses.push(read, res => reply(res));
+    const resumed = await h.terminal(await h.service.start(h.owner, id, "Continue"));
+    assert.equal(resumed.status, "completed", resumed.error);
+    const resumedRead = (await h.repository.events(resumed.id, h.owner)).map(e => e.payload).find(e => e.type === "tool.completed");
+    assert.equal(resumedRead?.isError, false);
+    assert.match(resumedRead.text, /saved-before-preview/);
+  } finally { await h.close(); }
+});
+
 test("warm processes and dependencies survive follow-ups, idle shutdown and cache expiry", { timeout: 180000 }, async () => {
   const h = await harness();
   try {
@@ -103,7 +264,7 @@ test("warm processes and dependencies survive follow-ups, idle shutdown and cach
       assert.equal(row.status, "completed", row.error);
       return "zuse-session-" + id + "-" + row.lease_token;
     };
-    const first = await run("exec_command", { cmd: "read line; echo received-$line", yield_time_ms: 200 });
+    const first = await run("exec_command", { cmd: "token=warm; read line; echo received-$line", yield_time_ms: 200 });
     const result = JSON.parse(h.received.at(-1)!.body).messages.at(-1).content;
     const session_id = Number(JSON.stringify(result).match(/session_id\D+(\d+)/)?.[1]);
     assert.ok(session_id);
@@ -112,10 +273,11 @@ test("warm processes and dependencies survive follow-ups, idle shutdown and cach
     const second = await run("write_stdin", { session_id, chars: "followup\n" });
     assert.equal(await inspect(second), firstId);
     assert.match(h.received.at(-1)!.body, /received-followup/);
-    const third = await run("exec_command", { cmd: "echo retained-dependency >node_modules/proof; echo source >saved" });
+    const third = await run("exec_command", { cmd: 'echo retained-dependency >node_modules/proof; echo source >saved; echo state-$token' });
+    assert.match(JSON.stringify(JSON.parse(h.received.at(-1)!.body).messages.at(-1)), /state-warm/);
     const review = await h.service.reviews.create(h.owner, id);
     assert.equal(review.verification.commands.length, 2);
-    assert.equal(review.verification.commands[0]!.command, "read line; echo received-$line");
+    assert.equal(review.verification.commands[0]!.command, "token=warm; read line; echo received-$line");
     assert.match(review.verification.commands[0]!.output, /received-followup/);
     const age = async (hours: number) => {
       await h.repository.pool.query("UPDATE sandbox_cache SET idle_since=now()-$1*interval '1 hour' WHERE session_id=$2", [hours, id]);
@@ -123,7 +285,7 @@ test("warm processes and dependencies survive follow-ups, idle shutdown and cach
     };
     await age(1);
     assert.equal((await dockerCommand(["inspect", "--format", "{{.State.Status}}", third])).trim(), "exited");
-    const fourth = await run("exec_command", { cmd: "cat saved node_modules/proof" });
+    const fourth = await run("exec_command", { cmd: 'test -z "$token" && cat saved node_modules/proof' });
     assert.equal(await inspect(fourth), firstId);
     assert.match(JSON.stringify(JSON.parse(h.received.at(-1)!.body).messages.at(-1)), /source.*retained-dependency/);
     await age(25);

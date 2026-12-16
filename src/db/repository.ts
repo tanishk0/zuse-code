@@ -77,6 +77,9 @@ export class Repository {
         if (!row) throw new HttpError(404, "Run not found.");
         if (row.status === "queued" || row.status === "waiting_for_user") {
           await client.query("UPDATE runs SET status='cancelled',cancel_requested=true,ended_at=now() WHERE id=$1", [run]);
+          // A cancelled question must never resume its frozen processes on a later run.
+          if (row.status === "waiting_for_user") await client.query(
+            "UPDATE sandbox_cache c SET checkpoint_id=NULL FROM runs r WHERE r.id=$1 AND c.session_id=r.session_id AND c.token=r.lease_token", [run]);
           await client.query("UPDATE user_questions SET status='cancelled' WHERE run_id=$1 AND status IN ('preparing','pending')", [run]);
           await client.query("INSERT INTO events(run_id,type,payload) VALUES($1,'run.finished',$2)", [run, { type: "run.finished", status: "cancelled" }]);
         } else if (row.status === "running") await client.query("UPDATE runs SET cancel_requested=true WHERE id=$1", [run]);
