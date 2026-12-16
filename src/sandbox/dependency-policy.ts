@@ -1,6 +1,6 @@
 // Only public npm registry dependencies enter the networked, script-free provisioning stage.
 export interface DependencyInput { manifest: Record<string, unknown>; lockfile?: Record<string, unknown> }
-export interface DependencyOptions { updateLockfile?: boolean; legacyPeerDeps?: boolean }
+export interface DependencyOptions { updateLockfile?: boolean; legacyPeerDeps?: boolean; force?: boolean }
 const packageName = /^(?:@[a-z0-9._-]+\/)?[a-z0-9._-]+$/i;
 function record(value: unknown): value is Record<string, unknown> { return !!value && typeof value === "object" && !Array.isArray(value); }
 function spec(value: unknown) {

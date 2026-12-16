@@ -45,6 +45,11 @@ test("npm dependencies support offline build/test, scripts remain offline and re
     assert.deepEqual(completed.map((event) => event.name), ["installDependencies", "exec_command"]);
     assert.ok(completed.every((event) => !event.isError), JSON.stringify(completed));
     assert.match(JSON.stringify(completed), /offline-build-and-test-passed/);
+    assert.doesNotMatch(JSON.stringify(events), /Transferring dependencies/);
+    assert.match(JSON.stringify(events), /directly into \/workspace\/node_modules/);
+    const cached = await first.execute("installDependencies", {});
+    assert.deepEqual(cached.details, { reused: true }, text(cached));
+    assert.equal((await dockerCommand(["inspect", "--format", "{{.HostConfig.NetworkMode}}", first.name])).trim(), "none");
     agent.dispose(); agent = undefined;
     assert.equal(await dockerCommand(["exec", first.name, "cat", "/workspace/package.json"]), manifest);
     const archive = join(root, "checkpoint.tar"); await first.checkpoint(archive);
@@ -73,7 +78,22 @@ test("npm dependencies support offline build/test, scripts remain offline and re
   }
 });
 
-test("cancelling provisioning removes its downloader and preserves source manifests", { timeout: 30000 }, async () => {
+test("offline policy cannot fall back to the standalone installer or stop active shells", { timeout: 30000 }, async () => {
+  const sandbox = await DockerSandbox.create(undefined, { empty: true });
+  try {
+    await sandbox.execute("write", { path: "package.json", content: '{"name":"offline","dependencies":{"is-number":"7.0.0"}}' });
+    const shell = await sandbox.execute("exec_command", { cmd: "read value; echo kept-$value", yield_time_ms: 100 });
+    const tools = sandbox.toolDefinitions({ hosts: [], async get() { throw new Error("Unexpected network access."); } });
+    const install = tools.find(tool => tool.name === "installDependencies")!;
+    const result = await install.execute("offline", {}, undefined, undefined, null!);
+    assert.equal(result.isError, true);
+    assert.match(text(result), /disabled by the workspace network policy/);
+    const reply = await sandbox.execute("write_stdin", { ...shell.details as object, chars: "open\n" });
+    assert.match(text(reply), /kept-open/);
+  } finally { await sandbox.dispose(); }
+});
+
+test("cancelling a direct install closes the proxy and preserves source manifests", { timeout: 30000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), "zuse-dependency-cancel-"));
   let sandbox: DockerSandbox | undefined;
   try {
@@ -85,7 +105,28 @@ test("cancelling provisioning removes its downloader and preserves source manife
       if (text(update).includes("Downloading npm dependencies")) controller.abort();
     });
     assert.equal(result.isError, true);
+    assert.doesNotMatch(text(result), /removal .*already in progress/i);
     assert.equal(await dockerCommand(["exec", sandbox.name, "cat", "/workspace/package.json"]), manifest);
-    assert.equal((await dockerCommand(["ps", "-a", "--filter", "label=zuse.role=dependencies", "--format", "{{.Names}}"])).trim(), "");
+    assert.doesNotMatch(await dockerCommand(["top", sandbox.name]), /egress\.ts|npm install/);
+    const removal = sandbox.dispose();
+    assert.equal(sandbox.dispose(), removal);
+    await removal;
   } finally { await sandbox?.dispose(); await rm(root, { recursive: true, force: true }); }
+});
+
+test("preview preflight preserves active shells and reports an unsuccessful lifecycle rebuild", { timeout: 90000 }, async () => {
+  const sandbox = await DockerSandbox.create(undefined, { empty: true });
+  try {
+    const args = { command: "npm run dev", url: "http://localhost:3000/" };
+    const content = JSON.stringify({ name: "preview-check", dependencies: { "is-number": "7.0.0" },
+      scripts: { dev: "is-number", postinstall: "echo intentional-rebuild-failure >&2; exit 1" } });
+    await sandbox.execute("write", { path: "package.json", content });
+    const shell = await sandbox.execute("exec_command", { cmd: "read input; echo shell-$input", yield_time_ms: 100 });
+    await assert.rejects(sandbox.execute("browser_open", args), /Finish active shell sessions/);
+    const done = await sandbox.execute("write_stdin", { ...shell.details as object, chars: "retained\n" });
+    assert.match(text(done), /shell-retained/);
+    const result = await sandbox.execute("browser_open", args).then(text, error => String(error));
+    assert.match(result, /intentional-rebuild-failure/);
+    assert.doesNotMatch(result, /Public npm dependencies installed|ERR_CONNECTION_REFUSED/);
+  } finally { await sandbox.dispose(); }
 });
