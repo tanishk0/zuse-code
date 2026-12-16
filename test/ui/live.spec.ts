@@ -50,7 +50,6 @@ test("real saved workspace survives reload, answers a question, exports the patc
   ).toHaveCount(1);
   await expect(page.getByLabel("Message Zuse")).toBeEnabled();
   await page.getByRole("button", { name: "Review", exact: true }).click();
-  await page.getByRole("button", { name: "Generate review" }).click();
   await expect(page.getByLabel("Changed files")).toContainText("proof.txt");
   await expect(page.getByLabel("Code diff")).toContainText("browser proof");
   await page.getByText("Recorded commands & results").click();

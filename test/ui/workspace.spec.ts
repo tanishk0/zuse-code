@@ -12,6 +12,7 @@ async function fixture(
     empty?: boolean;
     development?: boolean;
     issueNumber?: number;
+    draft?: { title: string; body: string };
   } = {},
 ) {
   const session = {
@@ -41,6 +42,7 @@ async function fixture(
     created_at: new Date().toISOString(),
   };
   const review = {
+    draft: options.draft,
     id: reviewId,
     checkpoint_id: "checkpoint-1",
     revision: "a".repeat(64),
@@ -80,7 +82,7 @@ async function fixture(
       type: "tool.completed",
       payload: {
         id: "tool1",
-        name: "bash",
+        name: options.draft ? "preparePullRequest" : "bash",
         text: "3 tests passed",
         isError: false,
       },
@@ -101,7 +103,8 @@ async function fixture(
   const state = {
     sessions: options.empty ? [] : [session],
     runs: options.empty ? [] : [run],
-    reviews: [] as { id: string }[],
+    reviews: [] as { id: string; checkpoint_id: string }[],
+    builds: 0,
     publications: [] as any[],
     approvals: [] as any[],
     creates: [] as any[],
@@ -224,7 +227,8 @@ async function fixture(
         }
         data = filtered;
       } else if (path === `/sessions/${sid}/reviews` && method === "POST") {
-        state.reviews = [{ id: reviewId }];
+        state.builds++;
+        state.reviews = [{ id: reviewId, checkpoint_id: review.checkpoint_id }];
         data = review;
       } else if (path === `/sessions/${sid}/reviews`) data = state.reviews;
       else if (path === `/reviews/${reviewId}/patch`)
@@ -317,14 +321,54 @@ test("GitHub issue selection starts a fix without a typed prompt", async ({ page
   expect(state.creates[0]).toMatchObject({ repository: { issueNumber: 42 } });
   await expect.poll(() => state.runs[0]?.instruction).toMatch(/Fix GitHub issue #42.*\n\nParser fails on empty input/);
 });
-test("linked issue appears in the editable PR draft", async ({ page }) => {
+test("a linked issue appears in the editable PR draft without leaving chat", async ({ page }) => {
   const state = await fixture(page, { issueNumber: 42 });
   await page.goto(`/chat/${sid}`);
-  await page.getByRole("button", { name: "Review", exact: true }).click();
-  await page.getByRole("button", { name: "Generate review" }).click();
-  await page.getByRole("button", { name: "Prepare pull request" }).click();
+  await page.getByLabel("Message Zuse").fill("Follow-up");
+  await page.getByRole("button", { name: "Create PR" }).click();
   await expect(page.getByLabel("Description")).toHaveValue(/Fixes #42$/);
+  await expect(page.getByLabel("Message Zuse")).toHaveValue("Follow-up");
+  await expect(page).toHaveURL(`/chat/${sid}`);
+  expect(state.builds).toBe(1);
   expect(state.publications).toHaveLength(0);
+});
+test("a checked PR draft survives reload without carrying fork consent or approval", async ({ page }) => {
+  const state = await fixture(page);
+  await page.goto(`/chat/${sid}`);
+  await page.getByRole("button", { name: "Create PR" }).click();
+  await page.getByLabel("PR title").fill("Handle input safely");
+  await page.getByLabel("Publish through").selectOption("fork");
+  await page.getByLabel("Fork repository name").fill("fork-test");
+  await page.getByRole("button", { name: "Review PR", exact: true }).click();
+  await page.getByRole("checkbox").check();
+  await page.reload();
+  await page.getByRole("button", { name: "Create PR" }).click();
+  await expect(page.getByLabel("PR title")).toHaveValue("Handle input safely");
+  await expect(page.getByLabel("Fork repository name")).toHaveValue("fork-test");
+  await page.getByRole("button", { name: "Review PR", exact: true }).click();
+  await expect(page.getByRole("checkbox")).not.toBeChecked();
+  await expect(page.getByRole("button", { name: "Approve & create PR" })).toBeDisabled();
+  expect(state.builds).toBe(1);
+  expect(state.approvals).toHaveLength(0);
+});
+test("an agent draft opens inline on mobile and a newer checkpoint blocks approval", async ({ page }, info) => {
+  const draft = { title: "Handle empty parser inputs", body: "Returns an empty string." };
+  const state = await fixture(page, { draft });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`/chat/${sid}`);
+  await page.getByRole("button", { name: "Review PR draft" }).click();
+  await expect(page.getByLabel("PR title")).toHaveValue(draft.title);
+  await expect(page.getByLabel("Description")).toHaveValue(draft.body);
+  await expect(page.getByLabel("Message Zuse")).toBeInViewport();
+  await expect(page.getByLabel("Review changes")).toContainText(`main ← zuse/${sid}`);
+  await page.screenshot({ path: info.outputPath("inline-pr.png") });
+  await page.getByRole("button", { name: "Review PR", exact: true }).click();
+  const approve = page.getByRole("button", { name: "Approve & create PR" });
+  await expect(approve).toBeEnabled();
+  state.sessions[0]!.checkpoint_id = "checkpoint-2";
+  await expect(approve).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Refresh review" })).toBeVisible();
+  expect(state.approvals).toHaveLength(0);
 });
 test("switching to public while repositories load releases the branch button", async ({ page }) => {
   await fixture(page, { empty: true });
@@ -903,7 +947,6 @@ test("review exports the exact patch and requires fork consent before approval",
   const state = await fixture(page);
   await page.goto(`/chat/${sid}`);
   await page.getByRole("button", { name: "Review", exact: true }).click();
-  await page.getByRole("button", { name: "Generate review" }).click();
   await expect(page.getByLabel("Code diff")).toContainText("input?.trim()");
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "Export patch" }).click();
@@ -911,7 +954,9 @@ test("review exports the exact patch and requires fork consent before approval",
   await page.getByRole("button", { name: "Prepare pull request" }).click();
   await page.getByLabel("Publish through").selectOption("fork");
   await page.getByLabel("Fork repository name").fill("zuse-contribution");
-  await page.getByRole("button", { name: "Review publishing plan" }).click();
+  await page.getByLabel("PR title").fill("Parser fix");
+  await page.getByLabel("Description").fill("Handle missing inputs");
+  await page.getByRole("button", { name: "Review PR" }).click();
   await expect(page.getByLabel("Publishing approval")).toContainText(
     "tanis/zuse-contribution",
   );
@@ -936,6 +981,13 @@ test("review exports the exact patch and requires fork consent before approval",
     { approvalHash: "b".repeat(64), approveFork: true },
   ]);
   await expect(page.getByRole("link", { name: "Open PR" })).toBeVisible();
+  await page.getByRole("button", { name: "Close review" }).click();
+  await page.getByRole("button", { name: "Update PR" }).click();
+  await expect(page.getByLabel("Publish through")).toHaveValue("fork");
+  await expect(page.getByLabel("Fork repository name")).toHaveValue("zuse-contribution");
+  await expect(page.getByLabel("PR title")).toHaveValue("Parser fix");
+  await expect(page.getByLabel("Description")).toHaveValue("Handle missing inputs");
+  expect(state.builds).toBe(1);
 });
 test("session management, usage and mobile review remain usable without horizontal overflow", async ({
   page,
@@ -959,8 +1011,8 @@ test("session management, usage and mobile review remain usable without horizont
   await expect(page.getByRole("heading", { name: "Parser fix" })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("button", { name: "Review", exact: true }).click();
-  await page.getByRole("button", { name: "Generate review" }).click();
   await expect(page.getByLabel("Code diff")).toBeVisible();
+  await expect(page.getByLabel("Message Zuse")).toBeInViewport();
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,
@@ -1080,9 +1132,8 @@ test("a rejected publishing plan leaves the review available and performs no app
   );
   await page.goto(`/chat/${sid}`);
   await page.getByRole("button", { name: "Review", exact: true }).click();
-  await page.getByRole("button", { name: "Generate review" }).click();
   await page.getByRole("button", { name: "Prepare pull request" }).click();
-  await page.getByRole("button", { name: "Review publishing plan" }).click();
+  await page.getByRole("button", { name: "Review PR" }).click();
   await expect(page.getByRole("alert")).toContainText(
     "lacks repository write permission",
   );
