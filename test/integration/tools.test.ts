@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +16,8 @@ import { SessionService } from "../../src/api/service.js";
 import { createApp } from "../../src/api/app.js";
 import { sweepSandboxes } from "../../src/sandbox/cache.js";
 import { AgentWorker } from "../../src/jobs/worker.js";
+import type { GitHubRepositories } from "../../src/github/repositories.js";
+import { reviewFixture } from "../support/review-fixture.js";
 import { jobSettings } from "../../src/jobs/config.js";
 import { RunQueue } from "../../src/jobs/queue.js";
 import { PostgresSessionStore } from "../../src/sessions/postgres-store.js";
@@ -32,7 +34,13 @@ function reply(response: ServerResponse, tools: Array<{ name: string; args: obje
     ...(tools.length ? { tool_calls: tools.map((tool, index) => ({ index, id: `tool-${randomUUID()}`, type: "function", function: { name: tool.name, arguments: JSON.stringify(tool.args) } })) } : { content: text }) }, finish_reason: tools.length ? "tool_calls" : finish }],
     usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } })}\n\ndata: [DONE]\n\n`);
 }
-async function harness(web?: WebService) {
+async function harness(web?: WebService, fixture?: Awaited<ReturnType<typeof reviewFixture>>) {
+  const access: Pick<GitHubRepositories, "recheck" | "select"> = {
+    recheck: async () => {},
+    select: async () => ({ source: { kind: "github", repoId: 1, fullName: "fixture/test", private: false,
+      installationId: null, baseBranch: "main", baseSha: fixture!.baseSha }, token: undefined }),
+  };
+  const github = fixture ? access as GitHubRepositories : undefined;
   const url = new URL("postgresql://zuse:zuse-local-development@127.0.0.1:54329/zuse"), schema = `tools_${randomUUID().replaceAll("-", "")}`;
   const admin = database(url.href); await admin.query(`CREATE SCHEMA ${schema}`); url.searchParams.set("options", `-c search_path=${schema}`);
   const pool = database(url.href); await migrate(pool);
@@ -48,13 +56,18 @@ async function harness(web?: WebService) {
   server.listen(0, "127.0.0.1"); await once(server, "listening"); const address = server.address(); assert.ok(address && typeof address !== "string");
   const model = { apiKey: "tools-model-secret", model: "test", baseUrl: `http://127.0.0.1:${address.port}/v1`, contextWindow: 32768, maxTokens: 4096, timeoutMs: 30000 };
   const identities = new Map([["a".repeat(48), owner], ["b".repeat(48), other]]), headers = { authorization: `Bearer ${"a".repeat(48)}` }, otherHeaders = { authorization: `Bearer ${"b".repeat(48)}` };
-  let service = new SessionService(repository, objects, model, new Map([["fixture", workspace]])), app = createApp(service, identities);
+  const createService = () => new SessionService(repository, objects, model, new Map([["fixture", workspace]]), github,
+    fixture ? async (_source, _token, file) => copyFile(fixture.initial, file) : undefined);
+  let service = createService(), app = createApp(service, identities);
   const settings = { ...jobSettings({ REDIS_URL: "redis://127.0.0.1:16379" }), prefix: `tools_${randomUUID().replaceAll("-", "")}`, pollMs: 100 };
   const workers: AgentWorker[] = [], sessions: string[] = [];
   return { repository, owner, other, objects, headers, otherHeaders, responses, requests, get app() { return app; }, get service() { return service; },
-    async session() { const row = await service.create(owner, "fixture", "Tools task"); sessions.push(row.id); return row.id as string; },
-    async worker() { const worker = new AgentWorker(repository, objects, model, settings, () => {}, undefined, web); workers.push(worker); await worker.start(); return worker; },
-    async reopen() { await app.close(); service = new SessionService(repository, objects, model, new Map([["fixture", workspace]])); app = createApp(service, identities); },
+    async session() {
+      const row = fixture ? await service.createRepository(owner, { fullName: "fixture/test" }, "PR draft") : await service.create(owner, "fixture", "Tools task");
+      sessions.push(row.id); return row.id as string;
+    },
+    async worker() { const worker = new AgentWorker(repository, objects, model, settings, () => {}, github, web); workers.push(worker); await worker.start(); return worker; },
+    async reopen() { await app.close(); service = createService(); app = createApp(service, identities); },
     async settled(id: string) { for (let i = 0; i < 400; i++) { const run = await repository.run(id, owner); if (!["queued", "running"].includes(run.status)) return run; await delay(100); } throw new Error("Run did not settle."); },
     async inspect(session: string, command: string) {
       const store = await PostgresSessionStore.open(repository, objects, session, owner);
@@ -77,6 +90,27 @@ async function harness(web?: WebService) {
     },
   };
 }
+
+test("a requested PR draft follows the reviewed checkpoint and cannot publish", { timeout: 110000 }, async () => {
+  const fixture = await reviewFixture();
+  const h = await harness(undefined, fixture);
+  try {
+    const id = await h.session();
+    await h.worker();
+    const draft = { title: "Document setup", body: "Adds a setup guide." };
+    h.responses.push(res => reply(res, [
+      { name: "write", args: { path: "setup.md", content: "Hello" } },
+      { name: "preparePullRequest", args: draft },
+    ]), res => reply(res));
+    const first = await h.settled(await h.service.start(h.owner, id, "Add setup and prepare a PR."));
+    assert.equal(first.status, "completed", first.error);
+    assert.deepEqual((await h.service.reviews.create(h.owner, id)).draft, draft);
+    assert.deepEqual(await h.service.publishing.list(h.owner, id), []);
+    h.responses.push(res => reply(res));
+    await h.settled(await h.service.start(h.owner, id, "Explain the guide."));
+    assert.equal((await h.service.reviews.create(h.owner, id)).draft, undefined);
+  } finally { await h.close(); await fixture.close(); }
+});
 
 test("pre-edit rollback includes earlier shell changes and a warm read needs no workspace download", { timeout: 100000 }, async () => {
   const h = await harness();
@@ -214,6 +248,26 @@ test("uploaded images survive queue restart and checkpoint recovery without dupl
   } finally { await h.close(); }
 });
 
+test("default Bash keeps its directory, exports and functions across a clarification", { timeout: 90000 }, async () => {
+  const h = await harness();
+  try {
+    const session = await h.session();
+    await h.worker();
+    h.responses.push(res => reply(res, [
+      { name: "exec_command", args: { cmd: 'mkdir sub && cd sub && export LABEL=saved; report() { echo "$LABEL-$1:$PWD"; }' } },
+      { name: "askUser", args: { question: "Which color?" } },
+    ]));
+    const run = await h.service.start(h.owner, session, "Prepare the shell and ask for a color.");
+    const paused = await h.settled(run);
+    assert.equal(paused.status, "waiting_for_user", paused.error);
+    const [question] = await h.service.questions(h.owner, session);
+    h.responses.push(res => reply(res, [{ name: "exec_command", args: { cmd: "report blue" } }]), res => reply(res));
+    const continued = await h.settled(await h.service.answer(h.owner, question!.id, "blue"));
+    assert.equal(continued.status, "completed", continued.error);
+    assert.match(JSON.stringify(h.requests.at(-1).messages.at(-1)), /saved-blue:\/workspace\/sub/);
+  } finally { await h.close(); }
+});
+
 test("askUser checkpoints, skips subsequent tools and continues exactly once after API/worker restart", { timeout: 150000 }, async () => {
   const h = await harness();
   try {
@@ -227,7 +281,7 @@ test("askUser checkpoints, skips subsequent tools and continues exactly once aft
     const worker = await h.worker();
     const paused = await h.settled(run); assert.equal(paused.status, "waiting_for_user", paused.error);
     assert.equal(h.requests.length, 1); assert.equal(paused.lease_expires_at, null);
-    assert.equal((await dockerCommand(["ps", "-q", "--filter", `label=zuse.session=${session}`])).trim(), "");
+    assert.ok((await dockerCommand(["ps", "-q", "--filter", `label=zuse.session=${session}`])).trim());
     assert.equal(await h.inspect(session, "cat counter.txt; test ! -e after-question.txt"), "once\n");
     const questions = (await h.app.inject({ url: `/sessions/${session}/questions`, headers: h.headers })).json();
     assert.equal(questions.length, 1); const question = questions[0].id as string;
@@ -255,6 +309,7 @@ test("askUser checkpoints, skips subsequent tools and continues exactly once aft
     const next = await h.service.start(h.owner, session, "Ask another question."); assert.equal((await h.settled(next)).status, "waiting_for_user");
     const pending = (await h.service.questions(h.owner, session)).find((item) => item.status === "pending")!;
     await h.service.cancel(h.owner, next);
+    assert.equal((await h.repository.pool.query("SELECT checkpoint_id FROM sandbox_cache WHERE session_id=$1", [session])).rows[0]?.checkpoint_id ?? null, null);
     assert.equal((await h.repository.run(next, h.owner)).status, "cancelled");
     assert.equal((await h.app.inject({ method: "POST", url: `/questions/${pending.id}/answer`, headers: h.headers, payload: { answer: "Yes" } })).statusCode, 409);
   } finally { await h.close(); }
