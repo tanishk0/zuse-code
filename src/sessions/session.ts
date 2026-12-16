@@ -12,6 +12,10 @@ import { DockerSandbox } from "../sandbox/docker.js";
 import type { ShellGateway } from "../sandbox/shell.js";
 import type { HistoryEntry, SessionPersistence } from "./store.js";
 
+export function canPark(status: RunStatus) {
+  return status === "completed" || status === "timed_out" || status === "waiting_for_user";
+}
+
 export interface SessionOptions {
   gateway?: ShellGateway;
   store: SessionPersistence;
@@ -31,6 +35,8 @@ export class SavedSession {
   private closing = false;
   private checkpointFailed = false;
   private workspaceDirty = false;
+  private interrupted = new AbortController();
+  private recovered = false;
   private savedLeaf: string | null = null;
   private checkpointLeaf: string | null = null;
   private lane: Promise<unknown> = Promise.resolve();
@@ -93,6 +99,63 @@ export class SavedSession {
       return session;
     } catch (error) { await session.close(); throw error; }
   }
+  private async provision(saved: Awaited<ReturnType<SessionPersistence["resume"]>>) {
+    const sandbox = this.options.cache ? await this.options.cache.take(saved.checkpoint.id, saved.archive)
+      : await DockerSandbox.create(undefined, { sessionId: this.id, archive: await saved.archive(), executionToken: this.options.executionToken });
+    try {
+      sandbox.bindGateway(this.options.gateway);
+      if (this.options.cache) await sandbox.trackDependencies();
+      this.workspaceDirty = false;
+      return sandbox;
+    } catch (error) { await sandbox.dispose(); throw error; }
+  }
+
+  private sessionTools() {
+    // Pi keeps these definitions across tool calls. Rebind their implementations
+    // after replacing a container, including the readers shared with delegates.
+    let current = this.sandbox!.toolDefinitions(this.options.gateway);
+    return current.map(tool => ({ ...tool, execute: async (...args: Parameters<typeof tool.execute>) => {
+      await this.options.beforeTool?.();
+      const signal = args[2];
+      let checkpoint: string | undefined;
+      try {
+        if (["write", "edit", "installDependencies", "browser_open"].includes(tool.name)) {
+          await this.checkpoint("before " + tool.name);
+          checkpoint = this.store.state.checkpoint!.id;
+        }
+        signal?.throwIfAborted();
+        if (!inspectionTools.includes(tool.name)) this.workspaceDirty = true;
+        return await current.find(candidate => candidate.name === tool.name)!.execute(...args);
+      } catch (error) {
+        const sandbox = this.sandbox!;
+        if (!sandbox.unavailable) throw error;
+        const detail = error instanceof Error ? error.message : "Sandbox unavailable.";
+        // Only roll back a single tool with a matching pre-call checkpoint.
+        // Shell commands can have unsaved effects and must never be replayed.
+        if (checkpoint && !this.recovered && !signal?.aborted) {
+          this.recovered = true;
+          try {
+            await this.options.beforeTool?.();
+            await sandbox.dispose();
+            const saved = await this.store.resume();
+            if (saved.checkpoint.id !== checkpoint) throw new Error("Checkpoint changed during recovery.");
+            await this.options.beforeTool?.();
+            signal?.throwIfAborted();
+            this.sandbox = await this.provision(saved);
+            current = this.sandbox.toolDefinitions(this.options.gateway);
+          } catch (cause) {
+            const failure = detail + " Workspace restoration failed. " + (cause instanceof Error ? cause.message : "");
+            this.interrupted.abort(failure);
+            throw new Error(failure, { cause });
+          }
+          throw new Error(detail + " Restored the workspace from immediately before this tool in a fresh sandbox. The tool was not replayed. Shell sessions and previews ended. Check dependencies before continuing.", { cause: error });
+        }
+        this.interrupted.abort(detail);
+        throw error;
+      }
+    } }));
+  }
+
   private async start() {
     if (this.agent) {
       if (await this.sandbox!.healthy()) return;
@@ -102,28 +165,17 @@ export class SavedSession {
     this.store.assertOwned();
     const saved = this.initial ?? await this.store.resume();
     this.initial = undefined;
-    this.sandbox = this.options.cache ? await this.options.cache.take(saved.checkpoint.id, saved.archive)
-      : await DockerSandbox.create(undefined, { sessionId: this.id, archive: await saved.archive(), executionToken: this.options.executionToken });
-    this.workspaceDirty = false;
+    this.sandbox = await this.provision(saved);
     try {
-      if (this.options.cache) await this.sandbox.trackDependencies();
       this.manager = SessionManager.inMemory(this.store.directory, undefined,
         parseSessionEntries(saved.history));
       this.savedLeaf = this.checkpointLeaf = this.manager.getLeafId();
       if (this.store.state.recovery) {
         this.manager.appendCustomMessageEntry("recovery", this.store.state.recovery, true);
       }
-      this.manager.appendCustomMessageEntry("resume", `Files and context restored together from ${saved.checkpoint.createdAt}. Completed actions in this history are already reflected in these files. Verify interrupted work before retrying. Open shell session IDs: ${this.sandbox.shellIds.join(", ") || "none"}.`, false);
-      const tools = this.sandbox.toolDefinitions(this.options.gateway).map((tool) => ({ ...tool, execute: async (...args: Parameters<typeof tool.execute>) => {
-        await this.options.beforeTool?.();
-        if (["write", "edit", "installDependencies"].includes(tool.name)) {
-          await this.checkpoint("before " + tool.name);
-          args[2]?.throwIfAborted();
-        }
-        // Even a failed command may leave partial edits. A live preview can write too.
-        if (!inspectionTools.includes(tool.name)) this.workspaceDirty = true;
-        return tool.execute(...args);
-      } }));
+      const shell = this.sandbox.shellReady ? "Persistent Bash resumed. Check pwd before using relative paths." : "No idle Bash. New shells start in /workspace.";
+      this.manager.appendCustomMessageEntry("resume", `Files and context restored together from ${saved.checkpoint.createdAt}. Completed actions in this history are already reflected in these files. Verify interrupted work before retrying. ${shell} Open shell session IDs: ${this.sandbox.shellIds.join(", ") || "none"}.`, false);
+      const tools = this.sessionTools();
       const trusted = [...this.options.trustedTools ?? []];
       if (this.options.delegation) trusted.push(delegateTool(this.config, this.store.directory, tools, this.options.delegation));
       this.agent = await createMinimalAgent(this.config, this.store.directory,
@@ -159,26 +211,36 @@ export class SavedSession {
         this.store.state.lastRun = { id: runId ?? randomUUID(), instruction, status: "running", startedAt: new Date().toISOString() };
         await this.store.save();
         await this.saveRunHistory();
+        this.recovered = false;
+        this.interrupted = new AbortController();
+        const interruption = this.interrupted.signal;
         let runError: string | undefined;
         let status = await this.agent!.prompt(instruction, (event) => {
           // Announce completion only after durable workspace/history commit succeeds.
           if (event.type === "run.finished") runError = event.error;
           else onEvent(event);
-        }, signal, images);
+        }, signal ? AbortSignal.any([signal, interruption]) : interruption, images);
         if (runError) this.manager!.appendCustomMessageEntry("run_outcome", `The previous run ended with status ${status}: ${runError} The task may still be unfinished. Preserve completed work and address this blocker or change approach before retrying the same action.`, false);
-        try {
-          if (this.options.cache && status === "completed") await this.sandbox!.freeze();
-          await this.checkpoint(`run ${status}`);
-        }
-        catch {
-          status = "failed";
-          runError = "Checkpoint failed; later edits are not committed.";
+        if (interruption.aborted || this.sandbox!.unavailable) {
+          status = signal?.aborted ? "cancelled" : "failed";
+          runError = redact(interruption.reason ?? "Sandbox unavailable.", this.config.apiKey) + " Continue in this session from the last saved checkpoint. Later edits may be lost.";
           this.store.state.recovery = runError;
+          this.workspaceDirty = false;
+        } else {
+          try {
+            // Freeze before saving so a waiting shell cannot outpace the checkpoint.
+            if (this.options.cache && canPark(status)) await this.sandbox!.freeze();
+            await this.checkpoint(`run ${status}`);
+            delete this.store.state.recovery;
+          } catch {
+            status = "failed";
+            runError = "Checkpoint failed; later edits are not committed.";
+            this.store.state.recovery = runError;
+          }
         }
         this.store.state.lastRun.status = status;
         this.store.state.lastRun.endedAt = new Date().toISOString();
         if (runError) this.store.state.lastRun.error = runError;
-        if (!this.checkpointFailed) delete this.store.state.recovery;
         await this.store.save();
         onEvent({ type: "run.finished", status, ...(runError ? { error: runError } : {}) });
         return status;
@@ -199,7 +261,7 @@ export class SavedSession {
     return this.exclusive(async () => {
       if (this.closed) return;
       let saveError: unknown;
-      try { if (this.sandbox && (this.workspaceDirty || this.checkpointFailed)) await this.checkpoint("app shutdown"); }
+      try { if (this.sandbox && !this.sandbox.unavailable && (this.workspaceDirty || this.checkpointFailed)) await this.checkpoint("app shutdown"); }
       catch (error) { saveError = error; }
       this.closed = true;
       this.agent?.dispose(); this.agent = undefined;
