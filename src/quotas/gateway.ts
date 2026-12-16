@@ -88,9 +88,11 @@ export function modelGateway(budgets: Budgets, config: AgentConfig, run: string,
             } else if (event.type !== "error" && event.type !== "done") output = true;
             if (event.type === "done" || event.type === "error") {
               const message = event.type === "done" ? event.message : event.error;
-              // Explicit throttling rejects generation. Ambiguous network failures retain the reservation.
+              // Only a confirmed HTTP rejection before generation releases the
+              // reservation. Error text alone is not proof that no tokens ran.
               const reported = event.type === "done" && message.usage.totalTokens > 0 ? message.usage.totalTokens : undefined;
-              await budgets.settle(id, !sent || status === 429 ? 0 : reported);
+              const rejected = !output && event.type === "error" && [401, 403, 429].includes(status);
+              await budgets.settle(id, !sent || rejected ? 0 : reported);
               settled = true;
               if (event.type === "error") {
                 const transient = status === 0 || status === 408 || status === 429 ||
@@ -102,6 +104,10 @@ export function modelGateway(budgets: Budgets, config: AgentConfig, run: string,
                 const providerError = message.errorMessage ?? "";
                 message.errorMessage = leaseLost
                 ? "Model reservation lease lost; execution stopped without replaying tools. Saved work remains available."
+                : status === 401
+                ? "The model provider rejected the API key (HTTP 401). Update ZUSE_API_KEY and continue in this session. Files and history are preserved."
+                : status === 403
+                ? "The model provider denied access (HTTP 403). Check that ZUSE_API_KEY has access to the configured model and endpoint, then continue in this session. Files and history are preserved."
                 : status === 429
                 ? "The model provider is rate limiting requests. Wait before continuing in this session."
                 : transport.timeout
