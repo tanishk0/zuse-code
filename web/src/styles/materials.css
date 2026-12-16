@@ -23,8 +23,7 @@ dialog::backdrop {
 .chat-pane {
   position: relative;
 }
-.session-header,
-.panel-heading {
+.session-header {
   position: relative;
   flex-shrink: 0;
   z-index: 3;
@@ -36,26 +35,9 @@ dialog::backdrop {
 .timeline {
   scroll-padding-top: 1rem;
 }
-.review-scroll {
-  min-height: 0;
-  scroll-padding-top: 1rem;
-}
 .timeline-inner {
   padding-top: 2rem;
 }
-.review-scroll {
-  padding-top: 1.375rem;
-}
-.review-toolbar {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  margin-top: -0.5rem;
-  padding: 0.5rem 0 0.75rem;
-  background: #151917;
-  box-shadow: 0 1px 0 var(--border);
-}
-.panel-heading > *,
 .session-header > * {
   position: relative;
   z-index: 1;
@@ -73,7 +55,6 @@ dialog::backdrop {
     backdrop-filter: blur(28px) saturate(125%);
   }
   .session-header,
-  .panel-heading,
   .mobile-menu {
     background: var(--material-toolbar);
     backdrop-filter: blur(18px) saturate(120%);

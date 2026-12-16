@@ -43,9 +43,9 @@
   width: 0.75rem;
   height: 0.75rem;
 }
-.separator {
-  color: #4c5b4f;
-  margin: 0 0.1875rem;
+.branch-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .timeline {
   flex: 1;
@@ -311,19 +311,28 @@
   flex: 1;
 }
 .review-panel {
-  width: 46%;
-  min-width: 23.75rem;
-  max-width: 47.5rem;
-  border-left: 1px solid var(--border);
+  border: 1px solid var(--border);
+  border-radius: 0.875rem;
   background: var(--panel);
-  display: flex;
-  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+.review-panel:focus-visible {
+  outline: 1px solid var(--accent);
+}
+.session-header .pr-action,
+.pr-status a {
+  color: var(--accent);
+}
+.pr-status:empty {
+  display: none;
+}
+.pr-status {
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 .panel-heading {
-  height: 4.75rem;
-  min-height: 4.75rem;
-  border-bottom: 1px solid var(--border);
-  padding: 1.125rem 1.25rem;
+  padding: 1rem 1.25rem 0;
+  gap: 0.75rem;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -337,19 +346,18 @@
   font-size: 0.6875rem;
 }
 .review-scroll {
-  padding: 1.375rem 1.25rem;
-  overflow: auto;
-  flex: 1;
+  padding: 0.75rem 1.25rem 1rem;
+}
+.review-toolbar {
+  flex-wrap: wrap;
+  padding-bottom: 0.75rem;
 }
 .review-summary {
-  padding: 1.375rem 0 1.125rem;
+  border-top: 1px solid var(--border);
   font-size: 0.75rem;
 }
-.review-summary p {
-  margin-bottom: 0.4375rem;
-}
-.review-summary .small {
-  font-size: 0.6875rem;
+.review-summary > summary {
+  padding: 0.875rem 0;
 }
 .file-list {
   border: 1px solid var(--border);
@@ -417,7 +425,7 @@
   border: 1px solid var(--border);
   border-radius: 0.125rem;
   overflow: auto;
-  max-height: 60dvh;
+  max-height: 40dvh;
   font-size: 0.75rem;
   line-height: 1.9;
   margin-bottom: 1.375rem;
@@ -469,24 +477,19 @@
 .review-scroll > .full {
   margin-top: 1.25rem;
 }
-.empty-panel {
-  text-align: center;
-  padding: 3.75rem 0.9375rem;
-  color: var(--muted);
-  font-size: 0.75rem;
+.publish-target {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.875rem;
+  margin-bottom: 0.875rem;
 }
-.empty-panel h3 {
-  margin: 1.375rem 0 0.625rem;
-  color: var(--text);
-}
-.empty-panel p {
-  max-width: 16.875rem;
-  margin: 0 auto;
+.publish-target label {
+  margin-top: 0;
+  min-width: 0;
 }
 .publish-form,
 .approval {
-  padding-top: 1.5625rem;
-  margin-top: 1.25rem;
+  padding-top: 1rem;
   border-top: 1px solid var(--border);
 }
 .publish-form .row {

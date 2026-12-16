@@ -48,7 +48,6 @@ html[data-input="keyboard"] :is(button, a.button):active {
 }
 .home,
 .timeline,
-.review-scroll,
 .session-nav {
   overscroll-behavior: contain;
 }
