@@ -40,8 +40,14 @@ export class ReviewService {
       const shells = new Map<number, string>();
       const commands = new Map<string, string>(), evidence: ReviewArtifact["verification"]["commands"] = [];
       let agentReport = "";
+      let draft: ReviewArtifact["draft"];
       const messages = SessionManager.inMemory(store.directory, undefined, parseSessionEntries(saved.history)).buildSessionContext().messages;
       for (const message of messages as any[]) {
+        if (message.role === "user") draft = undefined;
+        if (message.role === "toolResult" && message.toolName === "preparePullRequest" && !message.isError) {
+          const value = message.details?.draft;
+          if (typeof value?.title === "string" && typeof value.body === "string") draft = value;
+        }
         if (message.role === "assistant" && Array.isArray(message.content)) {
           const text = message.content.filter((part: any) => part.type === "text").map((part: any) => part.text).join("\n").trim();
           if (text) agentReport = text.slice(0, 4000);
@@ -61,7 +67,7 @@ export class ReviewService {
         }
       }
       const artifact: ReviewArtifact = { ...result, summary: `${result.files.length} changed files: ${result.files.filter((file) => file.status === "A").length} added, ${result.files.filter((file) => file.status === "D").length} deleted, ${result.files.filter((file) => file.status.startsWith("R")).length} renamed; ${result.files.filter((file) => file.binary).length} binary changes.`,
-        ...(agentReport ? { agentReport } : {}),
+        ...(agentReport ? { agentReport } : {}), ...(draft ? { draft } : {}),
         verification: { source: `checkpoint:${saved.checkpoint.id}`, commands: evidence.slice(-20), note: "Recorded shell results from this saved context. Tests were not rerun for the review; inspect command output rather than assuming the task is correct." } };
       const text = JSON.stringify(artifact), key = `sessions/${session}/reviews/${id}.json`, hash = digest(text);
       if (Buffer.byteLength(text) > reviewBytes) throw new HttpError(413, "Review artifact exceeds 64 MiB.");
@@ -84,7 +90,7 @@ export class ReviewService {
   async get(owner: string, id: string) {
     const { row, artifact } = await this.artifact(owner, id);
     return { id: row.id, session_id: row.session_id, checkpoint_id: row.checkpoint_id, revision: row.revision,
-      baseSha: artifact.baseSha, treeSha: artifact.treeSha, summary: artifact.summary, agentReport: artifact.agentReport, files: artifact.files, verification: artifact.verification, created_at: row.created_at };
+      baseSha: artifact.baseSha, treeSha: artifact.treeSha, summary: artifact.summary, agentReport: artifact.agentReport, draft: artifact.draft, files: artifact.files, verification: artifact.verification, created_at: row.created_at };
   }
   async list(owner: string, session: string) {
     await this.repository.session(session, owner);

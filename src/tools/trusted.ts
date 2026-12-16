@@ -6,8 +6,30 @@ import { prepareQuestion, type UserQuestion } from "../interactions/questions.js
 import { admitPackage, admitWeb } from "../web/admission.js";
 import type { DownloadChunk } from "../web/http.js";
 import { WebService } from "../web/service.js";
+import type { RepositorySource } from "../github/repositories.js";
 
-export function trustedTools(repository: Repository, run: string, fence: string, web: WebService, saveAsset?: (file: string, bytes: Buffer) => Promise<void>) {
+// This tool only contributes text to Pi history. A review reads it from the
+// committed conversation branch. Destination and approval stay user-controlled.
+export function pullRequestDraft(source: RepositorySource, existingURL?: string): ToolDefinition {
+  return {
+    name: "preparePullRequest", label: "Draft pull request", executionMode: "sequential",
+    description: `Draft a pull request for ${source.fullName} from ${source.taskBranch} into ${source.baseBranch}.` +
+      (existingURL ? ` This session updates ${existingURL}.` : "") +
+      " When the user asks to create or update a PR, inspect the cumulative changes and checks first. Call this last with a concise title and Markdown description. Never include credentials. The user reviews and approves in chat.",
+    parameters: Type.Object({
+      title: Type.String({ minLength: 1, maxLength: 200, pattern: "\\S" }),
+      body: Type.String({ minLength: 1, maxLength: 10000, pattern: "\\S" }),
+    }, { additionalProperties: false }),
+    execute: async (_id, args, signal) => {
+      signal?.throwIfAborted();
+      const { title, body } = args as { title: string; body: string };
+      return { content: [{ type: "text", text: "Draft prepared. After this run, the user can review the saved changes and approve the PR in this chat. Nothing has been pushed or published." }],
+        details: { draft: { title, body } } };
+    },
+  };
+}
+
+export function trustedTools(repository: Repository, run: string, fence: string, web: WebService, saveAsset?: (file: string, bytes: Buffer) => Promise<void>, runSignal?: AbortSignal) {
   let pending: UserQuestion | undefined;
   const result = (data: object) => ({ content: [{ type: "text" as const, text: JSON.stringify(data) }], details: {} });
   const tools: ToolDefinition[] = [
@@ -49,18 +71,23 @@ export function trustedTools(repository: Repository, run: string, fence: string,
       return result({ file, bytes: bytes.length });
     },
   });
-  const gateway = web.settings.sandboxHosts.length ? {
+  const gateway = {
     hosts: web.settings.sandboxHosts,
     async get(path: string, signal: AbortSignal | undefined, send: DownloadChunk) {
+      const active = runSignal && signal ? AbortSignal.any([runSignal, signal]) : runSignal ?? signal;
+      active?.throwIfAborted();
       const charge = (bytes?: number) => admitPackage(repository.pool, run, fence, web.settings, bytes);
       await charge();
-      const reply = await web.sandboxGet(path, signal, async (bytes, status, type) => {
+      active?.throwIfAborted();
+      const reply = await web.sandboxGet(path, active, async (bytes, status, type) => {
         await charge(bytes.length);
+        active?.throwIfAborted();
         await send(bytes, status, type);
       });
       if (reply.data) await charge(Buffer.byteLength(reply.data, "base64"));
+      active?.throwIfAborted();
       return reply;
     },
-  } : undefined;
+  };
   return { gateway, tools: tools.filter(tool => tool.name !== "webSearch" || web.settings.searchKey), shouldPause: () => Boolean(pending) };
 }
