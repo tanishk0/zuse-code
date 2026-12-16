@@ -70,5 +70,5 @@ gestures retain their spring. Drawer transforms are written directly to the pane
 to avoid changing an inherited CSS variable on every frame. Hover styling is
 restricted to devices with a fine pointer and hover support. `StableLabel` reserves
 space for both idle and loading button copy so asynchronous work does not shift
-the form. The review header and sticky action row remain outside the scrolling
-diff content's way.
+the form. Review and PR actions open inline in the conversation. The diff
+scrolls independently and the message composer stays available.

@@ -2,7 +2,7 @@
 # Phase 10 — browser workspace
 
 Zuse now has a minimal Vite + React + TypeScript interface: a session sidebar,
-task composer, chat timeline, collapsible tool results and read-only review panel.
+task composer, chat timeline, collapsible tool results and inline review.
 Surfaces use muted dark colors, thin separators and small corner radii. There is
 no editor, preview browser, interactive terminal, billing or new agent framework.
 
@@ -64,10 +64,12 @@ the connection list refreshes when the page regains focus or is restored from br
   Stop remains available. Follow-ups stay available after runs and PR creation.
 - Answer saved agent questions with an option or free text. Refreshing does not
   lose the question, replay tools or restart the run.
-- Generate an immutable review after a run. Inspect changed files, unified diffs,
+- **Review** and **Create PR** reuse the current checkpoint's saved review or
+  build one on demand. Inspect changed files, unified diffs,
   saved agent summary and recorded shell evidence. Export the complete patch.
   Generating a review does not run tests. Preview truncation is clearly shown.
-- Prepare a PR plan, inspect its revision, repository, task branch, expected
+- Ask Zuse for a pull request or open the draft directly from the session header.
+  Edit the title and description, inspect its revision, repository, task branch, expected
   head, base and description, then explicitly approve. A new fork needs separate
   checkbox consent. Failed publications retain their exact approval for a bounded
   retry. Later edits never silently enter an already approved publication.
@@ -75,8 +77,8 @@ the connection list refreshes when the page regains focus or is restored from br
   errors preserve the unsent instruction for retry. Only the deployment's actual
   configured model appears; additional models remain a backend follow-up.
 
-At narrow widths the review replaces the conversation pane and the sidebar opens
-from a menu. Dialogs use native focus management, forms have labels, destructive
+The review stays in the conversation at all widths. On small screens the sidebar
+opens from a menu. Dialogs use native focus management, forms have labels, destructive
 actions require confirmation, and reduced-motion preferences disable animation.
 Markdown never renders raw HTML or automatically loads remote images.
 

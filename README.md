@@ -59,7 +59,7 @@ its original configuration until it finishes. Explicit environment overrides tak
 precedence; restart environment-only deployments after changing those variables.
 See [sandbox recovery and token accounting](docs/sandbox-recovery.md).
 
-The worker runs file and shell tools in Docker under `/workspace`. Each instruction restores the saved files and conversation in a fresh sandbox. The worker removes the sandbox when the run ends.
+The worker runs file and shell tools in Docker under `/workspace`. Each instruction restores the saved conversation and either resumes a matching warm workspace or restores files from a checkpoint. See [worker sandbox lifecycle](#worker-sandbox-lifecycle).
 
 For independent questions the parent can call `delegate` with up to
 `ZUSE_MAX_SUBAGENTS` tasks across the run (default 5). Each investigator starts
@@ -90,7 +90,7 @@ TAR, single-blob bundle and S3 history checkpoints readable.
 Each checkpoint pairs a workspace version with a conversation head. Pi entries
 are appended by their native IDs, with a separate rolling checksum for recovery. Restoring an older head and continuing creates a separate branch
 that shares the earlier entries. Messages are saved as they finish. The worker
-checkpoints before explicit writes, edits, dependency installs and asset downloads,
+checkpoints before explicit writes, edits, dependency installs, previews and asset downloads,
 and when a run completes, pauses for a question, fails, hits a limit or is cancelled.
 Unchanged files reuse the existing Git snapshot. Shell commands and live previews
 can modify files between checkpoints. A crash can lose those uncommitted changes.
@@ -154,12 +154,38 @@ executor directly using built-in type stripping.
 - `docker/sandbox/executor.ts`: executes Pi file tools and the internal npm rebuild step in Linux.
 - `docker/sandbox/cleanup.ts`: terminates tool processes, including detached children, while preserving the container's idle PID 1.
 
+### Pull requests in chat
+
+In a GitHub session, choose **Create PR** or ask Zuse to prepare a PR.
+The agent can suggest a title and description. Open **Review PR draft** to
+edit them. Expand the file summary to inspect the cumulative diff and recorded
+commands. **Review PR** checks the destination without publishing. Only
+**Approve & create PR** queues the reviewed snapshot for GitHub. Creating a
+fork needs separate consent. Later changes use **Update PR** and a new approval.
+
+The publisher builds a commit from the approved file tree. Local staging and
+commits do not select which changes ship. Publishing leaves the sandbox checkout
+and shell in place. The **Open PR** link shows the remote result. Development
+workspaces support **Review** and **Export patch**.
+
 ### Shell sessions
 
-`exec_command({ cmd: "npm run dev", yield_time_ms: 1000 })` runs Bash in
-`/workspace`. A finished command returns its exit code. A running command
-returns a session ID and keeps running. Use `tty: true` for terminal programs.
-The default wait is 10 seconds and the maximum wait per call is 60 seconds.
+`exec_command` reuses Bash by default. It starts in `/workspace` and retains
+the working directory, variables, exports, functions, options and previous
+exit status between commands. For example, after `cd web && export PORT=5174`,
+the next command runs in `/workspace/web` with that port. File tools still
+resolve relative paths from `/workspace`.
+
+A finished command returns its exit code. A running command returns a session
+ID and keeps running. A new command while Bash is busy uses another available
+shell. Once the original command finishes and you collect its exit code,
+the original shell has priority again. The default wait is 10 seconds and
+the maximum wait per call is 60 seconds.
+
+Use `isolated: true` for a one-off command at the workspace root, for example
+`exec_command({ cmd: "npm run dev", isolated: true, yield_time_ms: 1000 })`.
+Use `tty: true` for a separate terminal program. Both leave the default
+shell available for other work.
 
 Use `write_stdin({ session_id: 123, chars: "" })` to poll for new output
 or pass input such as `"yes\n"`. The default wait is one second. Send
@@ -169,40 +195,58 @@ collect the final exit code and release the slot. Up to three sessions
 can remain open. Use a foreground command without `&` to keep a server
 running. Reinstalling dependencies stops shell sessions and the preview.
 
+Shell state lives in the Bash process. Exiting or replacing Bash, stopping
+the session, sending pipe EOF, or changing the proxy configuration can end it.
+A cold restore recovers checkpointed files and conversation and starts the
+next shell at the workspace root. Verify unfinished commands before retrying.
+
 ### Worker sandbox lifecycle
 
-Successful runs freeze managed processes between instructions. A follow-up
+Successful runs, clarification pauses and model timeouts with a healthy checkpoint freeze managed
+processes and suspend proxy access between instructions. A follow-up
 on the same worker can resume them when the checkpoint still matches.
 Maintenance runs about every 30 seconds and keeps at most two idle containers
 warm per execution host after each sweep. After 10 idle minutes the worker
 stops the container. The next instruction restores source from its checkpoint.
 After 24 hours the container is removed. The session's Docker dependency volume
-expires after seven idle days. A checkpoint mismatch, unsuccessful run or
+expires after seven idle days. A checkpoint mismatch, failure, cancellation or
 change to root npm inputs without a successful reinstall invalidates reuse.
 Shutdown stops idle containers. A different worker can restore files but
 cannot inherit running processes. Idle cleanup requires a running worker.
 Docker volume usage is separate from the object storage quota.
+
+The worker checks its PostgreSQL execution lease every 500 ms. Temporary
+database failures can recover within the last confirmed lease (30 seconds by
+default). A rejected renewal, lost session lock or expired lease stops work.
+Look for the run ID in worker logs for the renewal error and recovery status.
+Each Docker host needs a distinct, stable `ZUSE_EXECUTION_HOST`. A replacement
+worker on that host must be able to reach the same Docker daemon to clean up
+interrupted sessions. File checkpoints travel across workers. Live shell and
+browser processes stay local to the worker that started them.
 
 For optional binary downloads set `ZUSE_ASSET_HOSTS` on the worker to
 comma-separated exact hostnames. The metered `downloadAsset` tool accepts
 public HTTPS on those hosts, checks each redirect and creates a new file
 in the workspace root.
 
-### Optional shell HTTPS proxy
+### Workspace network policy
 
-Set `ZUSE_SANDBOX_HTTPS_HOSTS` on the worker to comma-separated exact hosts
-and restart it. An empty list (default) disables the proxy. Docker networking
-stays disabled. For example, allow `pypi.org,files.pythonhosted.org` and run
+Set `ZUSE_SANDBOX_NETWORK` on the worker and restart it to change policy.
+The default `developer` mode permits package metadata and tarball downloads
+from `registry.npmjs.org`. Set `ZUSE_SANDBOX_HTTPS_HOSTS` to add exact
+comma-separated hostnames. Use `custom` for just those hostnames or `offline`
+to disable both shell and managed installer downloads. The Docker network
+remains disabled in all modes. For example, add `pypi.org,files.pythonhosted.org` and run
 `python3 -m venv /tmp/venv && /tmp/venv/bin/pip install six`.
 See `.env.example` for other registry hosts. Prefer `installDependencies` for npm.
 
-Each shell gets a loopback HTTPS proxy and temporary certificate. It terminates
+Shell sessions share a loopback HTTPS proxy and temporary certificate. It terminates
 TLS locally for approved hosts on port 443. The worker fetches the URL over
-verified HTTPS while the shell is polled. Only GET and HEAD are supported
+verified HTTPS during the active run, even between polls. Only GET and HEAD are supported
 (HEAD uses a GET with the body discarded). The worker checks each redirect and
 DNS result and forwards no client headers or body. Authenticated registries,
 uploads and tools that ignore proxy settings are unsupported.
-The proxy has its own per-run budget shared across shells. Defaults are
+The per-run budget covers both shell requests and managed installs. Defaults are
 5,000 requests (`ZUSE_PACKAGE_RUN_REQUESTS`), 250 MiB per response
 (`ZUSE_PACKAGE_MAX_MIB`) and 2 GiB total (`ZUSE_PACKAGE_RUN_MIB`).
 Responses stream in chunks. Failed attempts and delivered bytes count.
@@ -210,14 +254,26 @@ These limits cover every approved proxy host, including documentation sites.
 Worker web search, fetch and asset tools share a separate 30 requests per run
 and 2 MiB per response by default. Only approve trusted hosts. Any code
 in the sandbox can send data in URL paths or queries to those hosts.
-Worker web tools and the isolated npm installer retain their separate policies.
+The managed installer restricts its downloads to npm even if shells can reach
+additional hosts. Worker web tools have a separate policy. Treat dependency
+names and paths as externally visible. Avoid placing secrets in the workspace.
 
 ### Browser previews
 
-`browser_open` starts a foreground server and headless Chromium in the offline coding
-sandbox. For static files, use `http://127.0.0.1:8080/` and omit the command.
+`browser_open` opens a local URL in headless Chromium inside the coding sandbox.
+If a shell is already serving the app, omit the command to connect to it.
+If the connection is refused, the commandless preview starts a static server on
+that port. For static files, use `http://127.0.0.1:8080/` and omit the command.
 For Vite, use `npm run dev -- --host 127.0.0.1 --port 5173` with the matching URL.
 Only local HTTP previews are supported. No host port is published.
+
+For plain root `npm run dev`, `npm run preview`, `npm run start` and `npm start`,
+the worker checks whether the script starts with a declared package executable
+such as `next` or `vite`. If that executable is missing, the managed installer
+runs before Chromium starts, using `npm ci` when a lockfile exists. Active
+shell sessions block this automatic install so they are never silently closed.
+Use `installDependencies` explicitly for custom shell commands, stale packages
+or lockfile changes. Static previews skip provisioning.
 
 Use `browser_snapshot` to get element references, then `browser_interact` to click,
 fill, press keys or scroll. `browser_console` reports recent messages and page errors.
@@ -234,12 +290,12 @@ A completed run means execution ended; it does not guarantee a solved task.
 
 | Resource | Limit |
 |---|---|
-| CPU | 2 CPUs for coding; 1 for import/provisioning/review |
-| RAM / RAM+swap | 4 GiB for coding, 6 GiB for npm provisioning, 2 GiB per import or review container. Swap disabled |
+| CPU | 2 CPUs for coding and npm, 1 for import/review |
+| RAM / RAM+swap | 4 GiB for coding and npm, 2 GiB per import or review container. Swap disabled |
 | Processes | 256 |
-| Writable workspace | 1 GiB coding and GitHub import, 1.5 GiB review, 3 GiB npm provisioning |
+| Writable workspace | 1 GiB coding and GitHub import, 1.5 GiB review |
 | Dependencies / Next build cache | Session dependency volume and container-local Next cache |
-| Temporary files | 1 GiB for coding, 1.5 GiB for npm provisioning, 128 MiB for import/review |
+| Temporary files | 1 GiB for coding and npm, 128 MiB for import/review |
 | Tool duration | Browser calls default to 35 seconds. Shell calls yield after a bounded wait and support Stop. |
 | Run duration | No active-run deadline or hourly/daily compute-time quota |
 | Tool transport output | 2 MiB per call |
@@ -254,24 +310,24 @@ Workspace import excludes `.git`, `node_modules`, `.next`, `.zuse`, `.ssh`, `.aw
 `.agents` and `.env*`; symlinks and nonregular entries are rejected. This is not a
 general secret scanner: choose an input directory containing only intended files.
 
-The coding shell is offline by default. The agent's `installDependencies` tool provisions
-public npm packages in a separate disposable network container, using validated
-manifests/lockfiles with scripts disabled and no source code, `.npmrc`, Git metadata
-or provider credentials. It then disconnects that container, transfers dependencies,
-and runs lifecycle rebuild scripts in the offline coding container. Existing
+The agent's `installDependencies` tool installs public npm dependencies directly
+in the session's `/workspace/node_modules` volume. It validates the root manifest
+and lockfile, downloads packages with scripts disabled, closes the registry proxy
+and runs lifecycle rebuilds offline. Matching npm inputs and installed packages
+skip both installation and rebuild. Use `force: true` to repair a damaged tree.
+Plain shell commands such as `npm install is-number` use the active proxy and
+can run package scripts with access to approved hosts. Prefer the managed tool
+for existing projects. Existing
 lockfiles use `npm ci`; `updateLockfile: true` uses `npm install` while retaining
 existing version pins where possible. `legacyPeerDeps: true` is available when a
 project requires it. This currently supports a single root npm project; private
 registries, arbitrary URL/Git/file dependencies and npm workspaces are rejected.
 
 The image includes Node.js, Python 3, C/C++ (GCC), OpenJDK 21, Go, Rust with
-Cargo, the .NET 10 SDK, Bash, Git, ripgrep, fd and Make. The coding sandbox
-stays offline by default. Use the isolated npm installer, the optional shell
-HTTPS gateway above, or dependencies included in the project or toolchain.
+Cargo, the .NET 10 SDK, Bash, Git, ripgrep, fd and Make.
 `node_modules` and `.next` are excluded from checkpoint saves/restores; source,
 lockfiles and conversation remain durable. After a restore, check for cached dependencies before provisioning from the saved lockfile.
-Direct npm registry requests from Bash still fail promptly in offline mode and
-point the agent to `installDependencies`. Repeated
+Offline mode blocks uncached registry requests. Repeated
 identical tool failures stop with an explicit recoverable error after three attempts;
 successful repeated reads and checks are allowed.
 These remain local development boundaries, not a claim of public multi-tenant safety.
@@ -299,6 +355,13 @@ npm test
 npm run test:docker
 npm run test:api
 ```
+
+To exercise a full cold Next.js preview, set `ZUSE_TEST_NEXT=1` when running
+`node --import tsx --test --test-name-pattern="cold Next" test/integration/jobs.test.ts`.
+This optional test uses local Compose services and downloads dependencies from
+the public registry. It interrupts one heartbeat in a private test schema and
+verifies that the worker recovers, renders the page and resumes the browser on
+the next instruction.
 
 `npm test` includes a local scripted model endpoint and real Pi tools. Use
 Node.js 22.19+ and a working Bash with Node on its PATH. On Windows, verify

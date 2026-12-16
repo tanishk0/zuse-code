@@ -84,18 +84,21 @@ The execution sequence is:
 1. Save an internal question record under the current run lease.
 2. Abort Pi's loop after the successful tool result. Later tools in that model
    response are recorded as skipped/aborted and do not execute.
-3. Commit the native Pi history and workspace, then remove the sandbox.
+3. Freeze managed processes, suspend proxy access and commit the native Pi
+   history and workspace. Park a reusable sandbox under the session cache policy.
 4. Atomically mark the run `waiting_for_user`, publish the pending question and
    append its `user.question` event.
 
-Only a successfully checkpointed and cleaned-up run publishes an answerable
+Only a successfully checkpointed and finalized run publishes an answerable
 question. A checkpoint failure keeps the old committed workspace authoritative,
 fails the run and cancels the internal question. A worker crash before publication
 follows normal interrupted-run recovery; no partial command is replayed.
 
 Once published, questions survive API/worker restarts and browser disconnection.
-Compute is released immediately rather than waiting for the idle timer. Waiting
-does not consume active-run capacity, so the user may work in another session.
+An answer on the same worker can resume a warm shell while the saved checkpoint
+matches. Cancelling a question invalidates that cache entry. After eviction or
+restart, answering restores files and conversation without live processes.
+Waiting releases active-run capacity so the user may work in another session.
 Saved questions and checkpoints still count toward normal storage/workspace limits.
 
 | API | Behavior |

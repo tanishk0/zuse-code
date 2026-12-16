@@ -3,7 +3,10 @@
 
 The API now builds immutable reviews, exports binary-safe patches and publishes
 an explicitly approved snapshot to a task branch and PR. UI controls are available in
-[Phase 10](phase-10.md). The coding agent has no publishing tool or GitHub write credentials.
+[Phase 10](phase-10.md). In a GitHub session, the coding agent can call
+`preparePullRequest` to save suggested text in the current turn. The review
+reads that text from the checkpoint. The agent has no GitHub write credentials
+and cannot approve or queue a publication.
 
 ## Setup and permissions
 

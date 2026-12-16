@@ -25,6 +25,22 @@ its files and Pi context from the checkpoint. Commands from an
 interrupted run are never replayed automatically. Changes after the last successful
 checkpoint can be lost in a crash; the UI retains the interrupted run separately.
 
+## When a preview fails
+
+The worker checkpoints the workspace before every `browser_open`. A browser
+timeout closes the preview and leaves independently managed shells running
+when Docker confirms cleanup. If cleanup fails, the worker discards the unsafe
+container. Once per run, it can restore the checkpoint taken immediately before
+a preview, write, edit or dependency install and continue in the same session.
+The failed tool still reports an error. The worker never repeats the command.
+Live shell IDs and browser state expire, and dependencies may need reinstalling.
+
+If recovery fails, cleanup fails again, or the worker had no checkpoint from
+immediately before the tool, send the next instruction in the same session. The worker
+restores the last committed files and conversation once Docker is available.
+
+## Interrupted imports and tool calls
+
 A repository import interrupted before its first checkpoint is retried in the same
 session under its advisory lock. GitHub imports use the original pinned revision
 and freshly authorized credentials. Local imports require their trusted workspace
@@ -40,12 +56,12 @@ model's conversation as well, so a follow-up sees the blocker. Successful tool c
 including repeated reads of the same file, do not trigger this guard and break the
 consecutive-failure sequence.
 
-Coding sandboxes remain network-disabled, but have an `installDependencies` tool
-for a single root npm project. A disposable downloader receives only validated
-package manifests and lockfiles. It uses the public npm registry without lifecycle
-scripts, ignores project npm configuration, and receives no source/Git credentials
-or model keys. After network disconnection, installed dependencies transfer into
-the coding container, where `npm rebuild` runs lifecycle scripts offline. Python,
+## Dependencies after a restore
+
+Docker network access stays disabled. The [workspace network policy](../README.md#workspace-network-policy)
+permits public npm package reads through the worker by default. The managed
+`installDependencies` tool installs directly into the workspace volume with
+scripts disabled and closes its proxy before running `npm rebuild` offline. Python,
 Make and a C++ compiler support local native rebuilds; scripts needing additional
 network downloads can still fail and must be reported accurately. Builds using
 `next/font/google`, browser downloads or similar external assets need local/vendored
@@ -55,21 +71,21 @@ The default uses `npm ci` with an existing lockfile. After changing package.json
 use `installDependencies({updateLockfile:true})` to resolve/update the existing
 lockfile. Projects requiring legacy peer handling can pass `legacyPeerDeps:true`.
 Only public npm registry dependencies are accepted. Private registries, URL/Git/file
-dependencies and npm workspaces are not supported by this first provisioner.
+dependencies and npm workspaces are unsupported by the managed installer.
 
 Dependencies and `.next` caches use disposable volumes rather than source
 checkpoint space. They are excluded from saves/restores, including old checkpoints
 containing partial installs. Source files, package-lock.json and conversation
 remain durable. After restore, check the [session cache](../README.md#worker-sandbox-lifecycle) before using `installDependencies`.
-The image tag is `zuse-tools:pi-1.8.0-session6`. `npm start` builds it if absent.
-Coding containers have 2 CPUs, 4 GiB RAM and a 1 GiB source tmpfs. The downloader
-has 6 GiB RAM, a 3 GiB workspace and 1.5 GiB temporary cache. Installs are bounded to
-ten minutes and streamed dependency transfers to 3 GiB/five minutes. Cancellation
-removes the downloader and no host extraction occurs. Native rebuilds have a
-five-minute limit; long commands return a session ID after the requested wait.
+`npm start` builds the configured sandbox image if absent.
+Coding containers have 2 CPUs, 4 GiB RAM and a 1 GiB source tmpfs.
+Managed installs allow ten minutes for npm and five minutes for the offline
+rebuild. Matching inputs and a healthy installation skip both steps, even
+after a model timeout. Use `installDependencies({force:true})` for a damaged
+installation. A cache hit leaves running shells and previews alone.
 
-Unless the proxy allows registry.npmjs.org, direct npm requests use offline mode and fail promptly even
-behind `tail`, with an explicit instruction to use the installer tool. They cannot
+Unless the proxy allows registry.npmjs.org, direct npm requests use offline mode.
+Blocked downloads cannot
 be fixed by deleting lockfiles or repeating direct registry installs.
 Three uncached-install failures also stop the run even when the model changes
 install flags or inspects files between attempts; those retries cannot change the
