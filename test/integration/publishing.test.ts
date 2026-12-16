@@ -139,6 +139,14 @@ test("reviews bind explicit approval to immutable trees and publishing reconcile
     assert.doesNotMatch(JSON.stringify(done), /write-or-read-secret|user-secret/);
     const beforeDuplicate = writes.length; await worker.queue.add("publish", { id: plan.id }, { jobId: randomUUID() }); await delay(300); assert.equal(writes.length, beforeDuplicate);
     const second = await service.reviews.create(owner, session.id); treeSha = second.treeSha;
+    const closedPlan = await service.publishing.plan(owner, second.id, { mode: "direct", installationId: 1, title: "Closed PR" });
+    prs[0].state = "closed";
+    const beforeClosed = writes.length;
+    await service.publishing.approve(owner, closedPlan.id, closedPlan.approval_hash, false);
+    const closed = await publication(closedPlan.id);
+    assert.equal(closed.status, "failed"); assert.match(closed.error, /closed/);
+    assert.equal(writes.length, beforeClosed, "Do not push to a closed PR before checking its state.");
+    prs[0].state = "open";
     const secondPlan = await service.publishing.plan(owner, second.id, { mode: "direct", installationId: 1, title: "Approved follow-up" });
     await service.publishing.approve(owner, secondPlan.id, secondPlan.approval_hash, false); const updated = await publication(secondPlan.id); assert.equal(updated.status, "succeeded", updated.error);
     assert.equal(prs.length, 1); assert.equal(updated.pr_number, done.pr_number); assert.equal(commits.get(updated.commit_sha).parents[0].sha, done.commit_sha);

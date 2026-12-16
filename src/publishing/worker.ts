@@ -109,6 +109,23 @@ export class PublishingWorker {
       if (recorded && recorded.commit_sha !== plan.expectedHead && recorded.commit_sha !== row.commit_sha) throw new HttpError(409, "A newer approved publication already changed this branch.");
       const before = await remote.branch(plan, credentials.token, signal);
       if (before !== plan.expectedHead && before !== row.commit_sha) throw new HttpError(409, "Remote task branch changed; review the destination before retrying.");
+      // A closed, retargeted or replaced PR must not receive a branch update.
+      // Check before writing Git objects, then reconcile again after the ref update.
+      const query = new URLSearchParams({ state: "all", head: `${plan.destination.split("/")[0]}:${plan.branch}`, base: plan.baseBranch, per_page: "100" });
+      const findPR = async () => {
+        const readToken = plan.mode === "direct" ? credentials.token : credentials.userToken;
+        const list = await remote.client.rest(`/repos/${plan.upstream}/pulls?${query}`, readToken, undefined, signal);
+        if (!Array.isArray(list)) throw new HttpError(502, "Invalid GitHub pull request list.");
+        const matches = list.filter((pr: any) => Number(pr.head?.repo?.id) === Number(destination.id) && pr.head?.ref === plan.branch && pr.base?.ref === plan.baseBranch);
+        if (matches.length > 1) throw new HttpError(409, "Multiple pull requests use this task branch; resolve them before retrying.");
+        const match = matches[0];
+        if (recorded?.pr_number && Number(recorded.pr_number) !== match?.number)
+          throw new HttpError(409, "The session pull request no longer matches the approved branches.");
+        if (match && (match.state !== "open" || !String(match.body ?? "").includes(`<!-- zuse-session:${row.session_id} -->`)))
+          throw new HttpError(409, "Existing task pull request is closed or was not created by this session.");
+        return match;
+      };
+      if (before) await findPR();
       // Reuse a durably recorded commit after a lost ref-update/PR response; never rebuild from the live workspace.
       if (!row.commit_sha) {
         for (const blob of artifact.blobs) {
@@ -147,15 +164,6 @@ export class PublishingWorker {
         ON CONFLICT(session_id) DO UPDATE SET commit_sha=EXCLUDED.commit_sha`, [row.session_id, plan.destination, destination.id, plan.branch, row.commit_sha]);
       await client.query("INSERT INTO publication_events(publication_id,type,payload) VALUES($1,'publish.branch',$2)", [id, { commitSha: row.commit_sha, repository: plan.destination, branch: plan.branch }]);
       const prToken = plan.mode === "direct" ? credentials.token : credentials.userToken;
-      const query = new URLSearchParams({ state: "all", head: `${plan.destination.split("/")[0]}:${plan.branch}`, base: plan.baseBranch, per_page: "100" });
-      const findPR = async () => {
-        const list = await remote.client.rest(`/repos/${plan.upstream}/pulls?${query}`, prToken, undefined, signal);
-        if (!Array.isArray(list)) throw new HttpError(502, "Invalid GitHub pull request list.");
-        const matches = list.filter((pr: any) => Number(pr.head?.repo?.id) === Number(destination.id) && pr.head?.ref === plan.branch && pr.base?.ref === plan.baseBranch);
-        if (matches.length > 1) throw new HttpError(409, "Multiple pull requests use this task branch; resolve them before retrying.");
-        if (matches[0] && (matches[0].state !== "open" || !String(matches[0].body ?? "").includes(`<!-- zuse-session:${row.session_id} -->`))) throw new HttpError(409, "Existing task pull request is closed or was not created by this session.");
-        return matches[0];
-      };
       let pr = await findPR(); await guard();
       if (!pr) {
         try { pr = await remote.client.rest(`/repos/${plan.upstream}/pulls`, prToken, { title: plan.title, body: plan.body, head: `${plan.destination.split("/")[0]}:${plan.branch}`, base: plan.baseBranch }, signal); }
