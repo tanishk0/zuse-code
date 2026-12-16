@@ -81,6 +81,7 @@ export interface Repo {
   canPush: boolean;
 }
 export interface Review {
+  draft?: { title: string; body: string };
   id: string;
   checkpoint_id: string;
   revision: string;
@@ -100,6 +101,7 @@ export interface Review {
   };
 }
 export interface Publication {
+  created_at: string;
   id: string;
   review_id: string;
   approval_hash: string;
