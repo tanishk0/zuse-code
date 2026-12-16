@@ -193,7 +193,9 @@ or pass input such as `"yes\n"`. The default wait is one second. Send
 Each response keeps the last 16,000 characters of new output. Poll to
 collect the final exit code and release the slot. Up to three sessions
 can remain open. Use a foreground command without `&` to keep a server
-running. Reinstalling dependencies stops shell sessions and the preview.
+running. Cancelling a shell tool or hitting its deadline closes only the
+affected terminal. Other terminals and the preview stay available while
+the run continues. Reinstalling dependencies stops shell sessions and the preview.
 
 Shell state lives in the Bash process. Exiting or replacing Bash, stopping
 the session, sending pipe EOF, or changing the proxy configuration can end it.

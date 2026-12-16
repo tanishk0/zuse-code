@@ -83,7 +83,8 @@ ineligible under the hourly allowance; raise the allowance or lower that cap.
 
 On successful completion, the gateway commits Pi's reported total token usage
 before delivering the final model response. This includes cached tokens counted
-by Pi's total. Explicit HTTP 429 rejections count toward RPM with zero tokens.
+by Pi's total. Explicit HTTP 401, 403 and 429 rejections before any model
+output count toward RPM with zero tokens.
 Other missing/zero usage, errors, cancellation and uncertain disconnections
 retain the full reservation. Reconciliation is idempotent. A process crash keeps
 that charge. Active model calls renew a separate fenced reservation lease every
