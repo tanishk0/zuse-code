@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createMinimalAgent } from "../../src/agent.js";
 import { DockerSandbox } from "../../src/sandbox/docker.js";
+import { startHelper } from "../../src/sandbox/helper.js";
 import { buildReview } from "../../src/review/build.js";
 import { dockerCommand } from "../../src/sandbox/process.js";
 import type { AgentEvent } from "../../src/events.js";
@@ -79,6 +80,32 @@ test("shell gateway allows only approved GETs and keeps Docker offline", { timeo
   } finally { await sandbox.dispose(); }
 });
 
+test("a yielded shell downloads between polls and parking revokes the active download", { timeout: 45000 }, async () => {
+  const sandbox = await DockerSandbox.create(undefined, { empty: true });
+  let started!: () => void;
+  const seen = new Promise<void>(resolve => { started = resolve; });
+  let revoked = false;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const tools = sandbox.toolDefinitions({ hosts: ["packages.example"], async get(path, signal) {
+      assert.equal(path, "packages.example/example");
+      started();
+      return new Promise<never>((_, reject) => signal!.addEventListener("abort", () => {
+        revoked = true;
+        reject(new Error("Run ended."));
+      }, { once: true }));
+    } });
+    const exec = tools.find(tool => tool.name === "exec_command")!;
+    const result = await exec.execute("yield", { cmd: "sleep 0.5; curl -fsS https://packages.example/example", yield_time_ms: 0 }, undefined, undefined, null!);
+    assert.match(text(result), /session_id/);
+    await Promise.race([seen, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Download stalled without shell polling.")), 10000);
+    })]);
+    await sandbox.freeze();
+    assert.ok(revoked);
+  } finally { clearTimeout(timer); await sandbox.dispose(); }
+});
+
 test("preinstalled toolchains run offline in the coding sandbox", { timeout: 90000 }, async () => {
   const sandbox = await DockerSandbox.create(undefined, { empty: true });
   try {
@@ -102,6 +129,34 @@ test("preinstalled toolchains run offline in the coding sandbox", { timeout: 900
       go run main.go
     ` });
     assert.deepEqual(result.details, { exit_code: 0 }, text(result));
+  } finally { await sandbox.dispose(); }
+});
+
+test("default Bash retains its PID, cwd, state and exit status without mixing command streams", { timeout: 90000 }, async () => {
+  const sandbox = await DockerSandbox.create(undefined, { empty: true });
+  const run = (cmd: string, isolated = false) => sandbox.execute("exec_command", { cmd, isolated, yield_time_ms: 2000 });
+  try {
+    const first = await run('mkdir sub; cd sub; export LABEL=kept; local_var=state; report() { echo "$LABEL-$local_var:$PWD:$$"; }; echo $$');
+    const pid = text(first).trim().split("\n").at(-1)!;
+    assert.match(pid, /^\d+$/);
+    assert.deepEqual(sandbox.shellIds, []);
+    assert.ok(sandbox.shellReady);
+    await sandbox.execute("write", { path: "file", content: "saved" });
+    const failure = await run("printf 'no newline' >&2; false");
+    assert.equal(text(failure), '{"exit_code":1}\nno newline');
+    assert.ok(failure.isError);
+    const second = await run("echo $?; report; cat <<'END'\n$LABEL 'literal'\nEND");
+    assert.equal(text(second), '{"exit_code":0}\n1\nkept-state:/workspace/sub:' + pid + "\n$LABEL 'literal'\n");
+    assert.deepEqual((await run('test "$PWD" = /workspace && test -z "$LABEL" && test -f file', true)).details, { exit_code: 0 });
+    const interactive = await sandbox.execute("exec_command", { cmd: 'read -r value; echo "got $value"', yield_time_ms: 50 });
+    const { session_id } = interactive.details as { session_id: number };
+    assert.ok(session_id);
+    assert.equal(text(await run("echo independent")), '{"exit_code":0}\nindependent\n');
+    assert.equal(text(await sandbox.execute("write_stdin", { session_id, chars: "ok\n" })), '{"exit_code":0}\ngot ok\n');
+    await assert.rejects(sandbox.execute("write_stdin", { session_id, chars: "oops" }), /expired/);
+    assert.equal(text(await run("report")), '{"exit_code":0}\nkept-state:/workspace/sub:' + pid + "\n");
+    assert.deepEqual((await run("exit 9")).details, { exit_code: 9 });
+    assert.deepEqual((await run('test -z "$LABEL" && test "$PWD" = /workspace')).details, { exit_code: 0 });
   } finally { await sandbox.dispose(); }
 });
 
@@ -159,6 +214,33 @@ test("a yielded server stays reachable until interrupted and pipe input supports
     const final = await sandbox.execute("write_stdin", { session_id: pipe, chars: "\u0004" });
     assert.deepEqual(final.details, { exit_code: 0 });
     assert.match(text(final), /\n3\s*$/);
+  } finally { await sandbox.dispose(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test("browser attaches to a slow shell server and leaves it running after a preview failure", { timeout: 120000 }, async () => {
+  const directory = await fixture();
+  await writeFile(join(directory, "server.cjs"), `
+    let cold = true;
+    require("http").createServer((req, res) => {
+      if (req.url === "/hang") return;
+      const delay = cold ? 16000 : 0;
+      cold = false;
+      setTimeout(() => res.end("<title>Shell preview</title><h1>Ready</h1>"), delay);
+    }).listen(3000, "127.0.0.1", () => console.log("Listening"));
+  `);
+  const sandbox = await DockerSandbox.create(directory);
+  try {
+    const server = await sandbox.execute("exec_command", { cmd: "node server.cjs", yield_time_ms: 1000 });
+    assert.match(text(server), /Listening/);
+    const args = { url: "http://localhost:3000/" };
+    await sandbox.checkpoint(join(directory, "saved.tar"));
+    assert.match(text(await sandbox.execute("browser_open", args)), /HTTP 200.*Shell preview/);
+    await assert.rejects(sandbox.execute("browser_open", { url: args.url + "hang" }, AbortSignal.timeout(3000)), /cancelled/);
+    assert.deepEqual(sandbox.shellIds, [(server.details as { session_id: number }).session_id]);
+    await assert.rejects(sandbox.execute("browser_open", { url: "https://example.com/" }), /localhost/);
+    assert.deepEqual(sandbox.shellIds, [(server.details as { session_id: number }).session_id]);
+    assert.match(text(await sandbox.execute("browser_open", args)), /HTTP 200.*Shell preview/);
+    assert.match(text(await sandbox.execute("exec_command", { cmd: "echo still-usable" })), /still-usable/);
   } finally { await sandbox.dispose(); await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -250,6 +332,22 @@ test("uncached npm installs fail promptly in the offline sandbox even behind tai
     assert.equal(result.isError, true, "a pipeline must not turn the dependency blocker into tool success");
     assert.match(text(await sandbox.execute("read", { path: "sum.mjs" })), /a - b/);
   } finally { await sandbox.dispose(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test("closing a shell stops its background work even before the Docker cleanup sweep", { timeout: 60000 }, async () => {
+  const sandbox = await DockerSandbox.create(undefined, { empty: true });
+  try {
+    const job = await startHelper(sandbox.name, {
+      cmd: "(while [ ! -e trigger ]; do sleep .05; done; touch leaked) & echo ready; wait",
+    });
+    try {
+      const result = await job.request<{ output: string }>({ chars: "", wait: 2000 });
+      assert.match(result.output, /ready/);
+    } finally { job.close(); }
+    // Direct exec deliberately skips the host-side sweep. The helper must
+    // terminate the waiting child even if the next Docker call is delayed.
+    await dockerCommand(["exec", sandbox.name, "bash", "-c", "sleep .5; touch trigger; sleep .5; test ! -e leaked"]);
+  } finally { await sandbox.dispose(); }
 });
 
 test("cancellation and tool deadlines kill commands and leave the workspace usable", { timeout: 60000 }, async () => {
