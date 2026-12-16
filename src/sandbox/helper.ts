@@ -1,12 +1,13 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 
-export type ShellCommand = { cmd: string; tty?: boolean; gateway?: string[] };
+export type ShellCommand = { cmd: string; tty?: boolean; persistent?: boolean; proxyEnv?: Record<string, string> };
 
 // Both long-lived helpers speak bounded JSON lines. The first line identifies
 // their root PID so ordinary shell cleanup can preserve just these trees.
 export function startHelper(container: string, command?: ShellCommand) {
   const script = command === undefined ? "browser" : "shell";
-  const child = spawn("docker", ["exec", "-i", container, "node", "/opt/zuse-tools/" + script + ".ts"], { windowsHide: true });
+  const child = spawn("docker", ["exec", "-i", container, "node", "/opt/zuse-tools/" + script + ".ts",
+    ...(command ? ["--process-group"] : [])], { windowsHide: true });
   return connectHelper(child, command);
 }
 
