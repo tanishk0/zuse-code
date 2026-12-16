@@ -23,7 +23,7 @@ ENV DOTNET_ROOT=/usr/share/dotnet PATH="/usr/share/dotnet:${PATH}" \
 
 RUN apt-get update && apt-get install -y --no-install-recommends openssl curl python3-venv python3-pip maven \
     && rm -rf /var/lib/apt/lists/*
-COPY executor.ts cleanup.ts github-import.ts review.ts dependencies.ts browser.ts shell.ts proxy.ts limits.ts ./
+COPY executor.ts cleanup.ts github-import.ts review.ts dependencies.ts browser.ts shell.ts proxy.ts egress.ts limits.ts ./
 RUN mkdir -p /workspace/node_modules /workspace/.next && chown -R 1000:1000 /workspace
 
 ENV HOME=/tmp PI_OFFLINE=1 MAVEN_OPTS="-Duser.home=/tmp"
