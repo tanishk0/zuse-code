@@ -12,8 +12,14 @@ import {
   type SessionManagement,
 } from "../features/sessions/components/SessionManagementDialog";
 import { UsageDetails } from "../features/usage/UsageDetails";
-import type { Session, Usage } from "../types";
+import type { Session, Usage, User } from "../types";
 import { useInputModality } from "../hooks/useInputModality";
+
+import {
+  PreferencesProvider,
+  useCompletionAlerts,
+} from "../features/settings/preferences";
+import { SettingsPage } from "../features/settings/SettingsPage";
 
 function currentSession() {
   return location.pathname.match(/^\/chat\/([a-f0-9-]{36})$/i)?.[1] ?? "";
@@ -21,7 +27,36 @@ function currentSession() {
 export function App() {
   useInputModality();
   const auth = useAuth();
-  const { user } = auth;
+  if (!auth.user) return <LoginPage auth={auth} />;
+  return (
+    <PreferencesProvider key={auth.user.id} user={auth.user.id}>
+      <Workspace user={auth.user} logout={auth.signOut} />
+    </PreferencesProvider>
+  );
+}
+function Workspace({
+  user,
+  logout,
+}: {
+  user: User;
+  logout: () => Promise<void>;
+}) {
+  const [source, setSource] = useState<Session>();
+  const [collapsed, setCollapsed] = useState(false);
+  const [page, setPage] = useState(location.hash);
+  const settingsOpen = page === "#settings" || page === "#account";
+  useEffect(() => {
+    const hash = () => {
+      setPage(location.hash);
+      setSidebar(false);
+    };
+    window.addEventListener("hashchange", hash);
+    return () => window.removeEventListener("hashchange", hash);
+  }, []);
+  function signOut() {
+    void logout().catch((e: Error) => setError(e.message));
+  }
+
   const [sessions, setSessions] = useState<Session[]>([]),
     [selected, setSelected] = useState(currentSession);
   const [usage, setUsage] = useState<Usage>(),
@@ -36,26 +71,20 @@ export function App() {
     }>(),
     [version, setVersion] = useState(0);
   const [manage, setManage] = useState<SessionManagement>();
+  useCompletionAlerts(sessions);
   const refresh = useCallback(() => setVersion((v) => v + 1), []);
   useEffect(() => {
     const pop = () => {
+      if (currentSession() === selected) return;
+      setSource(undefined);
       setSelected(currentSession());
       setInitialError("");
       setInitialInstruction(undefined);
     };
     window.addEventListener("popstate", pop);
     return () => window.removeEventListener("popstate", pop);
-  }, []);
+  }, [selected]);
   useEffect(() => {
-    if (!user) {
-      setSessions([]);
-      setUsage(undefined);
-      setSidebar(false);
-      setSidebarPresent(false);
-      setShowUsage(false);
-      setManage(undefined);
-      return;
-    }
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
@@ -66,7 +95,7 @@ export function App() {
         ]);
         if (!controller.signal.aborted) {
           setSessions(list);
-          setUsage(balance);
+          setUsage(balance.percentUsed ? balance : undefined);
           setError("");
         }
       } catch (e) {
@@ -84,7 +113,9 @@ export function App() {
       clearTimeout(timer);
     };
   }, [user?.id, version]);
-  function navigate(id: string) {
+  function navigate(id: string, project?: Session) {
+    setPage("");
+    setSource(project);
     history.pushState(null, "", id ? `/chat/${id}` : "/");
     setSelected(id);
     setSidebar(false);
@@ -105,79 +136,131 @@ export function App() {
         if (currentSession() !== session.id) return;
         setInitialInstruction({ text: instruction, images });
         setInitialError(
-          `Workspace created. Could not confirm the task started. ${(e as Error).message} Your instruction is kept below for retry.`,
+          /usage limit reached/i.test((e as Error).message)
+            ? (e as Error).message
+            : `Workspace created. Could not confirm the task started. ${(e as Error).message} Your instruction is kept below for retry.`,
         );
       }
     }
     refresh();
   }
-  if (!user) return <LoginPage auth={auth} />;
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.key.toLowerCase() === "k" &&
+        !settingsOpen &&
+        !document.querySelector("dialog[open]")
+      ) {
+        e.preventDefault();
+        navigate("");
+        requestAnimationFrame(() =>
+          document
+            .querySelector<HTMLElement>(
+              ".source-control input, .source-control select",
+            )
+            ?.focus(),
+        );
+      }
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [settingsOpen]);
   return (
-    <div className="app-shell">
-      <button
-        className="mobile-menu icon-button"
-        aria-label="Toggle sessions"
-        aria-expanded={sidebar}
-        aria-controls="session-sidebar"
-        onClick={() => setSidebar((v) => !v)}
-      >
-        <Icon name="menu" />
-      </button>
-      <Sidebar
-        open={sidebar}
-        onOpenChange={setSidebar}
-        onPresenceChange={setSidebarPresent}
-        user={user}
-        sessions={sessions}
-        selected={selected}
-        usage={usage}
-        navigate={navigate}
-        showUsage={() => setShowUsage(true)}
-        manage={(session, action) => setManage({ session, action })}
-        signOut={() => {
-          void auth.signOut().catch((e: Error) => setError(e.message));
-        }}
-      />
-      <div className="workspace" inert={sidebarPresent}>
-        {error && (
-          <div className="global-notice notice error" role="alert">
-            {error}
-          </div>
-        )}
-        {selected ? (
-          <SessionView
-            key={selected}
-            id={selected}
-            initialError={initialError}
-            initialInstruction={initialInstruction}
-            updated={refresh}
-          />
-        ) : (
-          <NewSession user={user} created={created} />
-        )}
-      </div>
-      {showUsage && (
-        <Modal title="Usage & limits" close={() => setShowUsage(false)}>
-          {usage ? (
-            <UsageDetails usage={usage} />
-          ) : (
-            <p className="muted">
-              Usage is unavailable. Check the API connection.
-            </p>
-          )}
-        </Modal>
-      )}
-      {manage && (
-        <SessionManagementDialog
-          key={manage.session.id + manage.action}
-          manage={manage}
-          close={() => setManage(undefined)}
-          saved={refresh}
-          deleted={(id) => {
-            if (selected === id) navigate("");
-          }}
+    <>
+      {settingsOpen && (
+        <SettingsPage
+          user={user}
+          account={page === "#account"}
+          signOut={signOut}
+          error={error}
         />
       )}
-    </div>
+      <div
+        className="app-shell"
+        hidden={settingsOpen}
+        data-collapsed={collapsed}
+      >
+        {collapsed && (
+          <button
+            className="expand-sidebar icon-button"
+            aria-label="Expand sidebar"
+            onClick={() => setCollapsed(false)}
+          >
+            <Icon name="sidebar" size={19} />
+          </button>
+        )}
+        <button
+          className="mobile-menu icon-button"
+          aria-label="Toggle sessions"
+          aria-expanded={sidebar}
+          aria-controls="session-sidebar"
+          onClick={() => setSidebar((v) => !v)}
+        >
+          <Icon name="menu" />
+        </button>
+        <Sidebar
+          open={sidebar}
+          onOpenChange={setSidebar}
+          onPresenceChange={setSidebarPresent}
+          user={user}
+          sessions={sessions}
+          selected={selected}
+          usage={usage}
+          navigate={navigate}
+          showUsage={() => setShowUsage(true)}
+          manage={(session, action) => setManage({ session, action })}
+          signOut={signOut}
+          collapse={() => setCollapsed(true)}
+        />
+        <div className="workspace" inert={sidebarPresent}>
+          {error && (
+            <div className="global-notice notice error" role="alert">
+              {error}
+            </div>
+          )}
+          {selected ? (
+            <SessionView
+              key={selected}
+              id={selected}
+              initialError={initialError}
+              initialInstruction={initialInstruction}
+              updated={refresh}
+              manage={(session, action) => setManage({ session, action })}
+              showUsage={() => setShowUsage(true)}
+            />
+          ) : (
+            <NewSession
+              key={source?.id ?? "new"}
+              source={source}
+              user={user}
+              created={created}
+            />
+          )}
+        </div>
+        {showUsage && (
+          <Modal title="Usage & limits" close={() => setShowUsage(false)}>
+            {usage ? (
+              <UsageDetails usage={usage} />
+            ) : (
+              <p className="muted">
+                Usage is unavailable. Check the API connection.
+              </p>
+            )}
+          </Modal>
+        )}
+        {manage && (
+          <SessionManagementDialog
+            key={manage.session.id + manage.action}
+            manage={manage}
+            close={() => setManage(undefined)}
+            saved={refresh}
+            deleted={(id) => {
+              if (selected === id) navigate("");
+            }}
+          />
+        )}
+      </div>
+    </>
   );
 }

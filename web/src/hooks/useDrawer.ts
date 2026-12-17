@@ -106,7 +106,7 @@ export function useDrawer(
       ?.querySelector<HTMLButtonElement>("[data-drawer-close]")
       ?.focus();
     const keydown = (event: KeyboardEvent) => {
-      if (document.querySelector("dialog[open]")) return;
+      if (document.querySelector("dialog:modal")) return;
       if (event.key === "Escape") {
         event.preventDefault();
         onOpenChange(false);
@@ -132,7 +132,7 @@ export function useDrawer(
       document.removeEventListener("keydown", keydown);
       if (
         window.matchMedia("(max-width: 640px)").matches &&
-        !document.querySelector("dialog[open]")
+        !document.querySelector("dialog:modal")
       )
         previous?.focus();
     };
