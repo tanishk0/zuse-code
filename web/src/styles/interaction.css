@@ -26,7 +26,7 @@ a.button:active {
   opacity: 0.88;
 }
 .session-link > a:active {
-  background: #ade8ad1f;
+  background: var(--high);
 }
 .drawer-drag-zone {
   user-select: none;
@@ -58,6 +58,7 @@ html[data-input="keyboard"] :is(button, a.button):active {
   .connect-link,
   .connection-select select,
   .model-select,
+  .action-menu button,
   .account button {
     min-height: 2.75rem;
   }
@@ -65,6 +66,10 @@ html[data-input="keyboard"] :is(button, a.button):active {
   .send-button {
     min-width: 2.75rem;
     min-height: 2.75rem;
+  }
+  .load-branches {
+    min-width: 2.5rem;
+    right: 0;
   }
   .session-actions {
     display: flex;
