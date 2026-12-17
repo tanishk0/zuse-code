@@ -1,20 +1,14 @@
 // Renders only user-facing persisted text and collapsible tool results, with durable clarification answers.
+import { usageMessage } from "../../lib/api";
 import { Prose } from "../../components/Prose";
-import { Brand } from "../../components/Brand";
-import type { Activity, Question, Run } from "../../types";
+import { Icon } from "../../components/Icon";
+import { activeRun, type Activity, type Question, type Run } from "../../types";
+import { ActivityLine, type ToolItem } from "./components/ActivityLine";
 
 interface TextItem {
   kind: "text";
   key: string;
   text: string;
-}
-interface ToolItem {
-  kind: "tool";
-  key: string;
-  name: string;
-  text: string;
-  done: boolean;
-  error: boolean;
 }
 function items(events: Activity[]) {
   const result: (TextItem | ToolItem)[] = [],
@@ -55,13 +49,21 @@ function items(events: Activity[]) {
   return result;
 }
 export function Timeline({
+  connection,
   runs,
   events,
   questions,
+  copy,
+  edit,
+  showUsage,
 }: {
+  connection: string;
   runs: Run[];
   events: Record<string, Activity[]>;
   questions: Question[];
+  copy: (text: string) => void;
+  edit?: (text: string) => void;
+  showUsage: () => void;
 }) {
   return (
     <>
@@ -69,54 +71,83 @@ export function Timeline({
         const answered = questions.find(
           (q) => q.run_id === run.continuation_of,
         );
-        const timeline = items(events[run.id] ?? []);
+        const prompt = run.answer ?? answered?.answer ?? run.instruction;
+        const activity = events[run.id] ?? [];
+        const timeline = items(activity);
+        const tools = timeline.filter((item) => item.kind === "tool");
+        const messages = timeline
+          .filter((item) => item.kind === "text")
+          .map((item) => <Prose key={item.key} text={item.text} />);
+        // Keep live activity at the bottom. Once settled, leave the final answer last.
+        if (activeRun(run) || tools.length) {
+          const index =
+            !activeRun(run) && timeline.at(-1)?.kind === "text"
+              ? messages.length - 1
+              : messages.length;
+          messages.splice(
+            index,
+            0,
+            <ActivityLine
+              key="activity"
+              run={run}
+              tools={tools}
+              latest={activity.at(-1)}
+              connection={connection}
+            />,
+          );
+        }
         return (
           <section className="turn" key={run.id} aria-label="Conversation turn">
             <div className="message user-message">
-              <span className="speaker">You</span>
-              {!!run.image_count && (
-                <span className="muted small">
-                  {" "}
-                  · {run.image_count}{" "}
-                  {run.image_count === 1 ? "image" : "images"}
-                </span>
-              )}
-              <p>{run.answer ?? answered?.answer ?? run.instruction}</p>
+              <p>{prompt}</p>
+              <div className="message-actions">
+                {!!run.image_count && (
+                  <span>
+                    {run.image_count}{" "}
+                    {run.image_count === 1 ? "image" : "images"}
+                  </span>
+                )}
+                {run.created_at && (
+                  <time dateTime={run.created_at}>
+                    {new Date(run.created_at).toLocaleTimeString(undefined, {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
+                  </time>
+                )}
+                <button
+                  className="icon-button"
+                  aria-label="Copy message"
+                  onClick={() => copy(prompt)}
+                >
+                  <Icon name="copy" size={14} />
+                </button>
+                {edit && (
+                  <button
+                    className="icon-button"
+                    aria-label="Edit as follow-up"
+                    onClick={() => edit(prompt)}
+                  >
+                    <Icon name="edit" size={14} />
+                  </button>
+                )}
+              </div>
             </div>
             <div className="message agent-message">
-              <span className="speaker">
-                <Brand iconOnly className="agent-mark" />
-                Zuse{" "}
-                <span className="muted small">
-                  {run.status.replaceAll("_", " ")}
-                </span>
-              </span>
-              {!events[run.id] && <p className="muted">Loading activity…</p>}
-              {timeline.map((item) =>
-                item.kind === "text" ? (
-                  <Prose key={item.key} text={item.text} />
-                ) : (
-                  <details className="tool" key={item.key}>
-                    <summary>
-                      <span
-                        className={`status-dot ${item.error ? "failed" : item.done ? "completed" : "running"}`}
-                      />
-                      <code>{item.name}</code>
-                      <span className="muted small">
-                        {item.error
-                          ? "Failed"
-                          : item.done
-                            ? "Finished"
-                            : ["queued", "running"].includes(run.status)
-                              ? "Running"
-                              : "Interrupted"}
-                      </span>
-                    </summary>
-                    <pre>{item.text || "No output recorded."}</pre>
-                  </details>
-                ),
+              {!events[run.id] && !activeRun(run) && (
+                <p className="muted">Loading activity…</p>
               )}
-              {run.error && <p className="notice error">{run.error}</p>}
+              {messages}
+              {run.error && (
+                <div className="notice error">
+                  <Icon name="warning" /> {usageMessage(run.error)}{" "}
+                  {/quota|allowance|token limit/i.test(run.error) && (
+                    <button className="text-button" onClick={showUsage}>
+                      Check usage
+                    </button>
+                  )}
+                </div>
+              )}
               {run.status === "timed_out" && (
                 <p className="notice">
                   A connection or operation timed out. Send a follow-up to

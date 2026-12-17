@@ -5,7 +5,7 @@ import {
 } from "./components/ChatImages";
 // Coordinates chat, clarification, cancellation and immutable review while preserving the ongoing product session.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api, submitInstruction } from "../../lib/api";
+import { api, response, submitInstruction } from "../../lib/api";
 import { Brand } from "../../components/Brand";
 import { Icon } from "../../components/Icon";
 import { Modal } from "../../components/Modal";
@@ -13,7 +13,9 @@ import { ReviewPanel } from "../reviews/ReviewPanel";
 import { QuestionForm } from "./components/QuestionForm";
 import { Timeline } from "./Timeline";
 import { useSession } from "./hooks/useSession";
-import { busyPublication } from "../../types";
+import { Menu } from "../../components/Menu";
+import { useTextDraft } from "../settings/preferences";
+import { busyPublication, type Review, type Session } from "../../types";
 
 type Version = { id: string; reason: string; created_at: string };
 
@@ -21,17 +23,94 @@ export function SessionView({
   id,
   initialError,
   initialInstruction,
+  manage,
+  showUsage,
   updated,
 }: {
   id: string;
   initialError?: string;
   initialInstruction?: { text: string; images: string[] };
   updated: () => void;
+  manage: (session: Session, action: "rename" | "delete") => void;
+  showUsage: () => void;
 }) {
   const draft = useChatImages();
   const data = useSession(id),
     { session, runs, events, questions, publications, live, refresh } = data;
-  const [instruction, setInstruction] = useState(""),
+  const [model, setModel] = useState("Loading model…");
+  useEffect(() => {
+    // Sessions keep the creation-time model. Workers reload settings for each run.
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function refreshModel() {
+      try {
+        const choices = await api<{ id: string }[]>(
+          "/models",
+          "GET",
+          undefined,
+          signal,
+        );
+        if (!signal.aborted) setModel(choices[0]?.id ?? "Model unavailable");
+      } catch {
+        if (!signal.aborted) setModel("Model unavailable");
+      }
+    }
+    void refreshModel();
+    const timer = setInterval(refreshModel, 10000);
+    window.addEventListener("focus", refreshModel);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+      window.removeEventListener("focus", refreshModel);
+    };
+  }, []);
+  const [reviewedTurn, setReviewedTurn] = useState<string>();
+  const [savedReview, setSavedReview] = useState<Review>();
+  const [copied, setCopied] = useState(false);
+  const input = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  async function copy(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+    } catch {
+      setError(
+        "Clipboard access is unavailable. Select the text to copy it manually.",
+      );
+    }
+  }
+  useEffect(() => {
+    if (!session?.checkpoint_id) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void (async () => {
+      const reviews = await api<Pick<Review, "id" | "checkpoint_id">[]>(
+        "/sessions/" + id + "/reviews",
+        "GET",
+        undefined,
+        signal,
+      );
+      const current = reviews.find(
+        (r) => r.checkpoint_id === session.checkpoint_id,
+      );
+      if (current)
+        setSavedReview(
+          await api<Review>("/reviews/" + current.id, "GET", undefined, signal),
+        );
+    })().catch(() => {
+      /* Review remains available on demand. */
+    });
+    return () => controller.abort();
+  }, [id, session?.checkpoint_id]);
+  const files =
+    !live && savedReview?.checkpoint_id === session?.checkpoint_id
+      ? savedReview?.files
+      : undefined;
+  const [instruction, setInstruction] = useTextDraft(id),
     [answer, setAnswer] = useState("");
   const [reviewing, setReviewing] = useState<"changes" | "pr">(),
     [busy, setBusy] = useState(false),
@@ -46,7 +125,6 @@ export function SessionView({
   const anchor = useRef<{ turn: HTMLElement; top: number } | null>(null);
   const question = questions.find((q) => q.status === "pending"),
     last = runs.at(-1);
-  const activity = live && events[live.id]?.at(-1);
   useEffect(() => {
     if (initialError) setError(initialError);
   }, [initialError]);
@@ -61,17 +139,29 @@ export function SessionView({
     const turn = node?.querySelector<HTMLElement>(".turn");
     if (!node || !turn) return;
     const previous = anchor.current;
+    // offsetTop rounds fractional line heights before subtracting, which shifts the reading position.
+    const top = (element: HTMLElement) =>
+      element.getBoundingClientRect().top -
+      node.getBoundingClientRect().top +
+      node.scrollTop;
     if (previous?.turn.isConnected && !pinned.current)
-      node.scrollTop += previous.turn.offsetTop - previous.top;
-    anchor.current = { turn, top: turn.offsetTop };
+      node.scrollTop += top(previous.turn) - previous.top;
+    anchor.current = { turn, top: top(turn) };
   }, [runs[0]?.id, data.hasOlder]);
   useLayoutEffect(() => {
     if (!reviewing && pinned.current && timeline.current)
       timeline.current.scrollTop = timeline.current.scrollHeight;
-  }, [events, runs.length, question?.id, reviewing]);
+  }, [events, runs.length, question?.id, reviewing, savedReview?.id]);
   useEffect(() => {
     setStopping(false);
   }, [live?.id, question?.id]);
+  function dismissReview() {
+    setReviewing(undefined);
+    setReviewedTurn(undefined);
+  }
+  useEffect(() => {
+    if (live) dismissReview();
+  }, [live?.id]);
   async function perform(action: () => Promise<void>) {
     setBusy(true);
     setError("");
@@ -95,9 +185,9 @@ export function SessionView({
     )
       return;
     const value = instruction.trim();
+    dismissReview();
     await perform(async () => {
       await submitInstruction(id, value, draft.images);
-      setReviewing(undefined);
       draft.replace([]);
       setInstruction("");
       pinned.current = true;
@@ -130,67 +220,133 @@ export function SessionView({
         e.payload.name === "preparePullRequest" &&
         !e.payload.isError,
     );
+  const stats = files?.reduce(
+    (sum, f) => ({
+      added: sum.added + (f.additions ?? 0),
+      removed: sum.removed + (f.deletions ?? 0),
+    }),
+    { added: 0, removed: 0 },
+  );
   const blocked = !!live || !!question || busy || !session.checkpoint_id;
+  function openHistory() {
+    if (!session) return;
+    void perform(async () => {
+      const versions = await api<Version[]>("/sessions/" + id + "/checkpoints");
+      setHistory({ expected: session.checkpoint_id, versions });
+    });
+  }
   return (
     <div className="session-layout">
       <main className="chat-pane">
         <header className="session-header">
           <div className="session-title">
-            <h2>{session.title}</h2>
-            <span className="muted small">
-              <Icon name="branch" />
-              {session.repository?.fullName ?? session.workspace_ref}{" "}
-              {session.repository?.taskBranch && (
-                <span
-                  className="branch-name"
-                  title={session.repository.taskBranch}
-                >
-                  {session.repository.taskBranch.slice(0, 13)} →{" "}
-                  {session.repository.baseBranch}
+            <h2 aria-label={session.title}>
+              <Menu
+                label="Task options"
+                className="title-trigger"
+                actions={[
+                  {
+                    label: "Rename",
+                    icon: "edit",
+                    run: () => manage(session, "rename"),
+                  },
+                  {
+                    label: "Copy link",
+                    icon: "copy",
+                    run: () => void copy(location.origin + location.pathname),
+                  },
+                  {
+                    label: "History",
+                    icon: "history",
+                    run: openHistory,
+                    disabled: blocked,
+                  },
+                  {
+                    label: "Delete",
+                    icon: "trash",
+                    danger: true,
+                    run: () => manage(session, "delete"),
+                  },
+                ]}
+              >
+                <span>{session.title}</span>
+                <Icon name="chevron-down" />
+              </Menu>
+            </h2>
+            {session.repository?.issueNumber && (
+              <a
+                href={`https://github.com/${session.repository.fullName}/issues/${session.repository.issueNumber}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                {" "}
+                #{session.repository.issueNumber}
+              </a>
+            )}
+          </div>
+          <div className="review-actions">
+            <button
+              className={`quiet ${reviewing === "changes" ? "selected" : ""}`}
+              aria-label="Review"
+              aria-expanded={reviewing === "changes"}
+              disabled={blocked && !reviewing}
+              onClick={() =>
+                setReviewing(reviewing === "changes" ? undefined : "changes")
+              }
+            >
+              <Icon name="panel" />
+              Review
+              {!!files?.length && stats && (
+                <span className="review-count">
+                  <span className="addition">+{stats.added}</span>{" "}
+                  <span className="deletion">−{stats.removed}</span>
                 </span>
               )}
-              {session.repository?.issueNumber && (
-                <a
-                  href={`https://github.com/${session.repository.fullName}/issues/${session.repository.issueNumber}`}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  {" "}
-                  #{session.repository.issueNumber}
-                </a>
-              )}
-            </span>
+            </button>
+            <Menu
+              label="Review actions"
+              align="right"
+              className="quiet review-options"
+              disabled={blocked}
+              actions={[
+                {
+                  label: "View full diff",
+                  icon: "code",
+                  run: () => setReviewing("changes"),
+                },
+                {
+                  label: "Copy patch",
+                  icon: "copy",
+                  run: () =>
+                    void perform(async () => {
+                      const review =
+                        savedReview?.checkpoint_id === session.checkpoint_id
+                          ? savedReview
+                          : await api<Review>(
+                              "/sessions/" + id + "/reviews",
+                              "POST",
+                            );
+                      setSavedReview(review);
+                      await copy(
+                        await (
+                          await response("/reviews/" + review.id + "/patch")
+                        ).text(),
+                      );
+                    }),
+                },
+                {
+                  label: "Restore checkpoint",
+                  icon: "history",
+                  run: openHistory,
+                },
+              ]}
+            >
+              <Icon name="chevron-down" size={13} />
+            </Menu>
           </div>
-          <button
-            className="quiet"
-            style={{ marginLeft: "auto" }}
-            disabled={busy || !!live || !!question || !session.checkpoint_id}
-            onClick={() =>
-              void perform(async () => {
-                const versions = await api<Version[]>(
-                  `/sessions/${id}/checkpoints`,
-                );
-                setHistory({ expected: session.checkpoint_id, versions });
-              })
-            }
-          >
-            <Icon name="history" />
-            History
-          </button>
-          <button
-            className={`quiet ${reviewing === "changes" ? "selected" : ""}`}
-            aria-expanded={reviewing === "changes"}
-            disabled={blocked && !reviewing}
-            onClick={() =>
-              setReviewing(reviewing === "changes" ? undefined : "changes")
-            }
-          >
-            <Icon name="panel" />
-            Review
-          </button>
           {session.repository && (
             <button
-              className="quiet pr-action"
+              className="primary pr-action"
               disabled={blocked || publishing}
               aria-expanded={reviewing === "pr"}
               onClick={() =>
@@ -312,10 +468,56 @@ export function SessionView({
                 </p>
               </div>
             )}
-            <Timeline runs={runs} events={events} questions={questions} />
+            <Timeline
+              connection={data.connection}
+              runs={runs}
+              events={events}
+              questions={questions}
+              showUsage={showUsage}
+              copy={copy}
+              edit={
+                blocked || instruction
+                  ? undefined
+                  : (text) => {
+                      setInstruction(text);
+                      input.current?.focus();
+                    }
+              }
+            />
+            {!reviewing &&
+              reviewedTurn === last?.id &&
+              last &&
+              !!files?.length && (
+                <button
+                  className="change-summary"
+                  onClick={() => setReviewing("changes")}
+                >
+                  <span className="row spread">
+                    <strong>Changed files · {files.length}</strong>
+                    <Icon name="chevron" />
+                  </span>
+                  {files.slice(0, 4).map((file) => (
+                    <span className="row" key={file.path}>
+                      <span className="file-path">{file.path}</span>
+                      {file.binary ? (
+                        "Binary"
+                      ) : (
+                        <>
+                          <span className="addition">+{file.additions}</span>
+                          <span className="deletion">−{file.deletions}</span>
+                        </>
+                      )}
+                    </span>
+                  ))}
+                </button>
+              )}
             {reviewing ? (
               <ReviewPanel
                 session={session}
+                onLoaded={(review) => {
+                  setSavedReview(review);
+                  setReviewedTurn(last?.id);
+                }}
                 disabled={blocked}
                 publications={publications}
                 preparing={reviewing === "pr"}
@@ -326,11 +528,6 @@ export function SessionView({
             ) : (
               session.repository && (
                 <div className="row pr-status small">
-                  {published && (
-                    <a href={published.pr_url} target="_blank" rel="noreferrer">
-                      Open PR ↗
-                    </a>
-                  )}
                   {latestPublication?.status === "failed" && !blocked && (
                     <button
                       className="quiet"
@@ -361,20 +558,14 @@ export function SessionView({
                 </div>
               )
             )}
-            {live && (
-              <div className="working">
-                <span className="status-dot running" />
-                {live.status === "queued"
-                  ? "Waiting for a worker"
-                  : activity?.type === "model.retry"
-                    ? activity.payload.text
-                    : "Working in your sandbox"}
-                <span className="muted small">{data.connection}</span>
-              </div>
-            )}
           </div>
         </div>
         <div className="compose-area">
+          {copied && (
+            <span className="copied" role="status">
+              Copied
+            </span>
+          )}
           {question && (
             <QuestionForm
               question={question}
@@ -382,6 +573,7 @@ export function SessionView({
               setAnswer={setAnswer}
               busy={busy}
               onSubmit={() => {
+                dismissReview();
                 void perform(async () => {
                   await api(`/questions/${question.id}/answer`, "POST", {
                     answer: answer.trim(),
@@ -407,15 +599,16 @@ export function SessionView({
             <ImagePreviews draft={draft} disabled={busy} />
             <textarea
               onPaste={draft.onPaste}
+              ref={input}
               aria-label="Message Zuse"
               placeholder={
                 question
                   ? "Answer the question above to continue"
                   : live
-                    ? "Zuse is working. Stop the run to send another message."
+                    ? "Stop the run to send another message."
                     : "Ask a follow-up or describe the next change…"
               }
-              rows={3}
+              rows={2}
               maxLength={32000}
               value={instruction}
               onChange={(e) => setInstruction(e.target.value)}
@@ -440,8 +633,11 @@ export function SessionView({
                   busy || !!live || !!question || session.status !== "ready"
                 }
               />
-              <span className="muted small model-label">
-                {session.model_config.model}
+              <span
+                className="muted small model-label"
+                title={"Configured model for new runs · " + model}
+              >
+                {model}
               </span>
               {live || question ? (
                 <button
@@ -477,16 +673,6 @@ export function SessionView({
               )}
             </div>
           </form>
-          <div className="compose-hint">
-            <span>
-              {live
-                ? "Closing this tab won't stop the run."
-                : last
-                  ? "Continue from your saved workspace."
-                  : "Changes stay in this session until you approve publishing."}
-            </span>
-            <span>↵ Send · Shift ↵ New line</span>
-          </div>
         </div>
       </main>
     </div>
