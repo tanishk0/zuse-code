@@ -27,6 +27,7 @@ src/
   components/      Shared brand, icons, dialog, Markdown, and layout
   features/
     auth/          Sign-in page and authentication lifecycle hook
+    settings/      Browser preferences and GitHub repository access
     sessions/      New-task form, conversation, timeline, and session management
       components/  Repository fields, task composer, questions, management dialog
       hooks/       Source discovery and saved-session streaming
@@ -70,5 +71,18 @@ gestures retain their spring. Drawer transforms are written directly to the pane
 to avoid changing an inherited CSS variable on every frame. Hover styling is
 restricted to devices with a fine pointer and hover support. `StableLabel` reserves
 space for both idle and loading button copy so asynchronous work does not shift
-the form. Review and PR actions open inline in the conversation. The diff
-scrolls independently and the message composer stays available.
+the form. Review and PR actions open in a desktop dialog or inline on mobile.
+The diff scrolls independently.
+
+## Workspace preferences
+
+Use Ctrl+K or Cmd+K to start a task. The project list groups sessions by repository.
+Pinning and hiding projects change the sidebar in this browser. GitHub handles
+app permissions through the account page. The server controls the model and
+execution mode.
+
+Text drafts are opt-in and stored in local storage by account and conversation.
+Images and credentials are excluded. Turning off draft storage clears saved
+drafts. Notifications require browser permission and an open workspace tab.
+The draft PR preference is included in the plan before approval and only affects
+new pull requests.
