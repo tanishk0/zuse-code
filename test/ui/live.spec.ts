@@ -69,7 +69,7 @@ test("real saved workspace survives reload, answers a question, exports the patc
   await page.getByLabel("Message Zuse").fill("Wait for my next instruction");
   await page.getByRole("button", { name: "Send message" }).click();
   await expect(
-    page.getByText("Working in your sandbox", { exact: false }),
+    page.locator('.activity-line[data-live="true"]'),
   ).toBeVisible();
   await page.getByRole("button", { name: "Stop", exact: true }).click();
   await expect(
@@ -82,6 +82,7 @@ test("real saved workspace survives reload, answers a question, exports the patc
     }),
   ).toHaveCount(1);
   await expect(page.getByLabel("Message Zuse")).toBeEnabled();
+  await page.getByRole("button", { name: "Task options" }).click();
   await page.getByRole("button", { name: "History", exact: true }).click();
   const initial = page.getByRole("option", { name: /initial workspace import/ });
   await page.getByRole("combobox", { name: "Checkpoint" }).selectOption({

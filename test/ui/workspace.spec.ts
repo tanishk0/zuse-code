@@ -141,20 +141,12 @@ async function fixture(
         data = [{ id: "coding-model", name: "coding-model" }];
       else if (path === "/usage")
         data = {
-          tokens: {
-            hourly: 1000,
-            weekly: 12000,
-            hourlyLimit: 50000,
-            weeklyLimit: 500000,
-            hourlyRemaining: 49000,
-            weeklyRemaining: 488000,
-          },
+          percentUsed: { hourly: 7, weekly: 2 },
           resets: {
             hourly: new Date(Date.now() + 3600000).toISOString(),
             weekly: new Date(Date.now() + 86400000).toISOString(),
           },
           storedBytes: 24000,
-          accounting: "Includes outstanding reservations.",
         };
       else if (path === "/workspaces") data = [{ id: "fixture" }];
       else if (path === "/github/installations")
@@ -982,6 +974,7 @@ test("review exports the exact patch and requires fork consent before approval",
   ]);
   await expect(page.getByRole("link", { name: "Open PR" })).toBeVisible();
   await page.getByRole("button", { name: "Close review" }).click();
+  await expect(page.getByRole("link", { name: "Open PR" })).toHaveCount(0);
   await page.getByRole("button", { name: "Update PR" }).click();
   await expect(page.getByLabel("Publish through")).toHaveValue("fork");
   await expect(page.getByLabel("Fork repository name")).toHaveValue("zuse-contribution");
@@ -995,9 +988,10 @@ test("session management, usage and mobile review remain usable without horizont
   await fixture(page);
   await page.goto(`/chat/${sid}`);
   await page.getByRole("button", { name: "Weekly allowance" }).click();
-  await expect(page.getByRole("dialog")).toContainText(
-    "488,000 tokens remaining",
-  );
+  await expect(page.locator(".usage-button progress")).toHaveJSProperty("value", 2);
+  await expect(page.getByRole("dialog").getByLabel("weekly usage")).toHaveJSProperty("value", 2);
+  await expect(page.getByRole("dialog")).not.toContainText(/token/i);
+  await expect(page.locator(".usage-button")).not.toContainText(/left|token/i);
   await page.getByRole("button", { name: "Close dialog" }).click();
   await page
     .getByRole("navigation", { name: "Sessions" })
@@ -1104,7 +1098,7 @@ test("quota rejection preserves the user's instruction for a later retry", async
     route.request().method() === "POST"
       ? route.fulfill({
           status: 429,
-          json: { error: "Hourly token allowance exhausted." },
+          json: { error: "Hourly usage limit reached. Resets at 2026-12-17T07:00:00.000Z." },
         })
       : route.fallback(),
   );
@@ -1114,7 +1108,7 @@ test("quota rejection preserves the user's instruction for a later retry", async
     .fill("Please continue with the next change");
   await page.getByRole("button", { name: "Send message" }).click();
   await expect(page.getByRole("alert")).toContainText(
-    "Hourly token allowance exhausted",
+    "Hourly usage limit reached. Resets " + await page.evaluate(() => new Date("2026-12-17T07:00:00.000Z").toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })),
   );
   await expect(page.getByLabel("Message Zuse")).toHaveValue(
     "Please continue with the next change",
@@ -1151,7 +1145,7 @@ test("a rejected initial task keeps both the created session and full instructio
     route.request().method() === "POST"
       ? route.fulfill({
           status: 429,
-          json: { error: "Hourly token allowance exhausted." },
+          json: { error: "Hourly usage limit reached. Resets at 2026-12-17T07:00:00.000Z." },
         })
       : route.fallback(),
   );
@@ -1166,7 +1160,7 @@ test("a rejected initial task keeps both the created session and full instructio
   await page.getByRole("button", { name: "Start session" }).click();
   await expect(page).toHaveURL(`/chat/${sid}`);
   await expect(page.getByRole("alert")).toContainText(
-    "Your instruction is kept below for retry",
+    "Hourly usage limit reached. Resets",
   );
   await expect(page.getByLabel("Message Zuse")).toHaveValue(
     "Keep this entire instruction when the first run is rejected",
@@ -1219,4 +1213,263 @@ test("stopping a pending question preserves it in the saved conversation", async
       exact: true,
     }),
   ).toBeVisible();
+});
+
+
+test("project search, pinning, new chat and automatic branch discovery", async ({
+  page,
+}, info) => {
+  await fixture(page);
+  await page.goto("/");
+  const search = page.getByLabel("Filter tasks");
+  await search.fill("absent");
+  await expect(page.getByText("No matching tasks.")).toBeVisible();
+  await search.fill("parser");
+  const menu = page.getByRole("button", {
+    name: "Project options for tanis/zuse-code",
+  });
+  await menu.click();
+  await page.getByRole("button", { name: "Pin project" }).click();
+  await page.reload();
+  await menu.click();
+  await expect(
+    page.getByRole("button", { name: "Unpin project" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "New chat", exact: true }).click();
+  await expect(page.getByLabel("GitHub connection")).toHaveValue("7");
+  await expect(
+    page.getByRole("combobox", { name: "Branch", exact: true }),
+  ).toHaveValue("main");
+  await page.getByRole("button", { name: "Collapse sidebar" }).click();
+  await expect(search).toBeHidden();
+  await page.getByRole("button", { name: "Expand sidebar" }).click();
+  await page.getByRole("button", { name: "Account menu" }).click();
+  await page.getByRole("button", { name: "Account & GitHub" }).click();
+  await expect(
+    page.getByText("tanis/zuse-code", { exact: true }),
+  ).toBeVisible();
+  await page.screenshot({ path: info.outputPath("account.png") });
+  await page.getByRole("button", { name: "Refresh access" }).click();
+  await expect(page.getByText(/Private · Default branch/)).toBeVisible();
+  await page.setViewportSize({ width: 360, height: 740 });
+  await expect(
+    page.getByText("tanis/zuse-code", { exact: true }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+});
+
+test("workspace settings preserve text drafts and include draft status in PR approval", async ({
+  page,
+}, info) => {
+  const state = await fixture(page);
+  await page.goto("/chat/" + sid);
+  const input = page.getByLabel("Message Zuse");
+  await input.fill("Work in progress");
+  await page.getByRole("link", { name: "Settings" }).click();
+  await page.getByRole("switch", { name: /Save text drafts/ }).check();
+  await page.getByRole("switch", { name: /Open PRs/ }).check();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByText("Settings saved.")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("settings.png") });
+  await page.getByRole("link", { name: "Workspace" }).click();
+  await expect(input).toHaveValue("Work in progress");
+  await page.reload();
+  await expect(input).toHaveValue("Work in progress");
+  await page.getByRole("button", { name: "Task options" }).click();
+  await page.getByRole("button", { name: "Rename", exact: true }).click();
+  await expect(page.getByLabel("Session title")).toBeVisible();
+  await page.getByRole("button", { name: "Close dialog" }).click();
+  await page.getByRole("button", { name: "Review actions" }).click();
+  await page.screenshot({ path: info.outputPath("workspace.png") });
+  await page.getByRole("button", { name: "View full diff" }).click();
+  await expect(page.getByLabel("Code diff")).toBeVisible();
+  await page.screenshot({ path: info.outputPath("diff.png") });
+  await page.getByRole("button", { name: "Prepare pull request" }).click();
+  await page.getByRole("button", { name: "Review PR", exact: true }).click();
+  await expect(page.getByLabel("Publishing approval")).toContainText(
+    "opens a draft pull request",
+  );
+  expect(state.approvals).toHaveLength(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByText("Changed files · 1")).toBeVisible();
+});
+
+test("opt-in text drafts clear after task submission", async ({
+  page,
+}, info) => {
+  await fixture(page, { empty: true });
+  await page.goto("/#settings");
+  await page.getByRole("switch", { name: /Save text drafts/ }).check();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await page.getByRole("link", { name: "Workspace" }).click();
+  const prompt = page.getByLabel("Task instruction");
+  await prompt.fill("Fix the parser edge case");
+  await page.reload();
+  await expect(prompt).toHaveValue("Fix the parser edge case");
+  await page
+    .getByPlaceholder("owner/repository or GitHub URL")
+    .fill("tanis/zuse-code");
+  await page.getByRole("button", { name: "Start session" }).click();
+  await expect(page).toHaveURL("/chat/" + sid);
+  await page.getByRole("button", { name: "New task", exact: true }).click();
+  await expect(prompt).toHaveValue("");
+  await page.getByRole("button", { name: "Weekly allowance" }).click();
+  await expect(page.getByRole("dialog")).toContainText("2% used");
+  await page.screenshot({ path: info.outputPath("usage.png") });
+});
+
+
+test("chat shows the deployment model and keeps repository metadata out of the title", async ({ page }) => {
+  await fixture(page);
+  await page.route("**/models", route => route.fulfill({ json: [{ id: "new-model", name: "new-model" }] }));
+  await page.goto(`/chat/${sid}`);
+  await expect(page.locator(".model-label")).toHaveText("new-model");
+  await expect(page.locator(".session-title")).not.toContainText("tanis/zuse-code");
+  await expect(page.locator(".session-title")).not.toContainText("zuse/");
+});
+
+
+test("100 tool calls collapse into expandable categories with outputs and failures", async ({
+  page,
+}) => {
+  await fixture(page);
+  const events = Array.from({ length: 100 }, (_, i) => ({
+    sequence: String(i + 1),
+    type: "tool.completed",
+    payload: {
+      id: "t" + i,
+      name: i === 3 ? "edit" : "read",
+      text: "Result " + i,
+      isError: i === 3,
+    },
+  }));
+  await page.route("**/runs/*/events?*", (route) =>
+    route.fulfill({ json: events }),
+  );
+  await page.goto("/chat/" + sid);
+  const line = page.locator(".activity-toggle");
+  await expect(line).toHaveCount(2);
+  await expect(line.first()).toContainText("99 steps");
+  await expect(line.last()).toContainText("1 failed");
+  await expect(page.locator(".tool")).toHaveCount(0);
+  await line.last().click();
+  await expect(page.locator(".tool")).toHaveCount(1);
+  await page.locator(".tool").locator("summary").click();
+  await expect(page.getByText("Result 3", { exact: true })).toBeVisible();
+  await line.last().click();
+  await expect(page.locator(".tool")).toHaveCount(0);
+});
+
+test("live work shows reading, browser and editing groups with one animated status", async ({
+  page,
+}, info) => {
+  await fixture(page, { running: true });
+  await page.route("**/runs/*/events?*", (route) => {
+    const stream = route.request().headers().accept === "text/event-stream";
+    if (stream)
+      return route.fulfill({
+        contentType: "text/event-stream",
+        body: "event: end\n\n",
+      });
+    return route.fulfill({
+      json: [
+        {
+          sequence: "1",
+          type: "tool.completed",
+          payload: { id: "one", name: "read", text: "ok" },
+        },
+        {
+          sequence: "2",
+          type: "tool.completed",
+          payload: { id: "preview", name: "browser_open" },
+        },
+        {
+          sequence: "3",
+          type: "tool.started",
+          payload: { id: "two", name: "edit" },
+        },
+      ],
+    });
+  });
+  await page.clock.install();
+  await page.goto("/chat/" + sid);
+  const line = page.locator(".activity-toggle");
+  await expect(line).toHaveCount(3);
+  await expect(line).toContainText(["Reading", "Browser", "Editing"]);
+  const status = page.locator(".activity-status");
+  const phrase = await status.innerText();
+  await page.clock.fastForward(6000);
+  await expect(status).toHaveText(phrase);
+  await page.clock.fastForward(6500);
+  await expect(status).toContainText(
+    /Assembling|Tinkering|Putting pieces|Wiring/,
+  );
+  const icon = status.locator(".activity-icon");
+  await expect(icon).toHaveAttribute("data-phase", "building");
+  await expect(icon).toHaveCSS("animation-name", "spin");
+  await page.screenshot({ path: info.outputPath("activity.png") });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(icon).toHaveCSS("animation-name", "none");
+  await page.setViewportSize({ width: 320, height: 740 });
+  expect(await line.evaluateAll((rows) => rows.every(el => el.scrollWidth <= el.clientWidth))).toBe(
+    true,
+  );
+});
+
+test("streamed Markdown tables and task lists replace the live status", async ({
+  page,
+}, info) => {
+  await fixture(page, { running: true });
+  const parts = [
+    "Here are the tools.\n\n| Tool | Route | What it does |\n|---|---|---|\n",
+    "| **Merge PDF** | `/merge` | Combine multiple PDF files into a single document. |\n| **Split PDF** | `/split` | Extract pages or split by ranges. |\n\n- [x] Checked routes",
+  ];
+  await page.route("**/runs/*/events?*", (route) => {
+    if (route.request().headers().accept === "text/event-stream")
+      return route.fulfill({
+        contentType: "text/event-stream",
+        body: "event: end\n\n",
+      });
+    return route.fulfill({
+      json: parts.map((text, i) => ({
+        sequence: String(i + 1),
+        type: "assistant.delta",
+        payload: { text },
+      })),
+    });
+  });
+  await page.goto("/chat/" + sid);
+  await expect(page.getByRole("columnheader")).toHaveCount(3);
+  await expect(page.getByRole("cell")).toHaveCount(6);
+  await expect(page.getByRole("checkbox")).toBeChecked();
+  await expect(page.locator(".activity-line, .working")).toHaveCount(0);
+  await expect(page.getByText("Working in your sandbox")).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath("table.png") });
+  await page.setViewportSize({ width: 360, height: 740 });
+  expect(
+    await page
+      .locator(".timeline")
+      .evaluate((el) => el.scrollWidth <= el.clientWidth),
+  ).toBe(true);
+});
+
+test("sending a follow-up dismisses the previous inline review immediately", async ({
+  page,
+}) => {
+  await fixture(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/chat/" + sid);
+  await page.getByRole("button", { name: "Review", exact: true }).click();
+  await expect(page.getByLabel("Code diff")).toBeVisible();
+  await page.getByLabel("Message Zuse").fill("What does this do?");
+  await page.getByLabel("Send message").click();
+  await expect(page.getByLabel("Review changes")).toHaveCount(0);
+  await expect(page.locator(".change-summary")).toHaveCount(0);
+  await expect(page.getByLabel("Message Zuse")).toBeDisabled();
+  await expect(page.locator(".change-summary")).toHaveCount(0);
 });
