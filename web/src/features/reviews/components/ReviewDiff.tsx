@@ -1,5 +1,30 @@
 import type { Review } from "../../../types";
 
+// Hunk headers give the source and destination line numbers for each edit.
+function preview(lines: string[]) {
+  let oldLine = 0,
+    newLine = 0;
+  return lines.slice(0, 2000).map((line) => {
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
+    if (hunk) {
+      oldLine = Number(hunk[1]);
+      newLine = Number(hunk[2]);
+      return { line, style: "diff-hunk" };
+    }
+    if (oldLine || newLine) {
+      if (line.startsWith("-"))
+        return { line, style: "diff-remove", number: oldLine++ };
+      if (line.startsWith("+"))
+        return { line, style: "diff-add", number: newLine++ };
+      if (line.startsWith(" ")) {
+        oldLine++;
+        return { line, style: "", number: newLine++ };
+      }
+    }
+    return { line, style: "" };
+  });
+}
+
 export function ReviewDiff({
   review,
   patch,
@@ -50,21 +75,10 @@ export function ReviewDiff({
           No changes against the starting repository.
         </p>
       ) : (
-        <div className="diff" aria-label="Code diff">
-          {lines.slice(0, 2000).map((line, index) => (
-            <div
-              key={index}
-              className={
-                line.startsWith("+") && !line.startsWith("+++")
-                  ? "diff-add"
-                  : line.startsWith("-") && !line.startsWith("---")
-                    ? "diff-remove"
-                    : line.startsWith("@@")
-                      ? "diff-hunk"
-                      : ""
-              }
-            >
-              <span className="line-number">{index + 1}</span>
+        <div key={selected} className="diff" aria-label="Code diff">
+          {preview(lines).map(({ line, style, number }, index) => (
+            <div key={index} className={style}>
+              <span className="line-number">{number}</span>
               <code>{line || " "}</code>
             </div>
           ))}

@@ -1,7 +1,9 @@
 // Displays immutable saved diffs and recorded checks, then requires a separate explicit approval of the exact publishing plan.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { allPages, api, response } from "../../lib/api";
+import { usePreferences } from "../settings/preferences";
 import { Icon } from "../../components/Icon";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { ReviewDiff } from "./components/ReviewDiff";
 import { ReviewReports } from "./components/ReviewReports";
 import {
@@ -14,6 +16,7 @@ import {
 
 export function ReviewPanel({
   session,
+  onLoaded,
   disabled,
   publications,
   preparing,
@@ -22,6 +25,7 @@ export function ReviewPanel({
   close,
 }: {
   session: Session;
+  onLoaded: (value: Review) => void;
   disabled: boolean;
   publications: Publication[];
   preparing: boolean;
@@ -29,12 +33,26 @@ export function ReviewPanel({
   refreshed: () => void;
   close: () => void;
 }) {
+  const { settings } = usePreferences();
   const [review, setReview] = useState<Review>(),
     [patch, setPatch] = useState(""),
     [selected, setSelected] = useState(0);
   const [error, setError] = useState(""),
     [busy, setBusy] = useState("Loading changes…");
-  const panel = useRef<HTMLElement>(null);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const panel = useRef<HTMLDialogElement>(null);
+  const compact = useMediaQuery("(max-width: 640px)");
+  useLayoutEffect(() => {
+    const dialog = panel.current!;
+    if (compact) dialog.show();
+    else dialog.showModal();
+    return () => dialog.close();
+  }, [compact]);
   const published = publications.find((p) => p.pr_url);
   const previous = published?.plan;
   const [installations, setInstallations] = useState<Installation[]>([]),
@@ -61,6 +79,7 @@ export function ReviewPanel({
     ).text();
     if (!signal?.aborted) {
       setReview(value);
+      onLoaded(value);
       setPatch(content);
       setSelected(0);
       setPlan(undefined);
@@ -99,7 +118,9 @@ export function ReviewPanel({
       panel.current?.querySelector<HTMLElement>('[role="alert"]') ??
       panel.current;
     target?.focus({ preventScroll: true });
-    target?.scrollIntoView({ block: "start" });
+    if (compact || target !== panel.current)
+      target?.scrollIntoView({ block: "start" });
+    else panel.current?.scrollTo(0, 0);
   }, [preparing, review?.id, plan?.status, error]);
   useEffect(() => {
     const controller = new AbortController();
@@ -200,7 +221,11 @@ export function ReviewPanel({
   );
   const noChanges = !review?.files.length && !published;
   return (
-    <section
+    <dialog
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
       ref={panel}
       tabIndex={-1}
       className="review-panel"
@@ -252,16 +277,32 @@ export function ReviewPanel({
               Revision {review.revision.slice(0, 12)}
             </span>
           )}
-          <button
-            className="quiet"
-            disabled={!review || !!busy}
-            onClick={() => {
-              void download();
-            }}
-          >
-            <Icon name="download" />
-            Export patch
-          </button>
+          <div className="row">
+            <button
+              className="icon-button"
+              aria-label={copied ? "Patch copied" : "Copy patch"}
+              title="Copy patch"
+              disabled={!review || !!busy}
+              onClick={() =>
+                void action("Copying patch…", async () => {
+                  await navigator.clipboard.writeText(patch);
+                  setCopied(true);
+                })
+              }
+            >
+              <Icon name={copied ? "check" : "copy"} />
+            </button>
+            <button
+              className="quiet"
+              disabled={!review || !!busy}
+              onClick={() => {
+                void download();
+              }}
+            >
+              <Icon name="download" />
+              Export patch
+            </button>
+          </div>
         </div>
         {review && busy && (
           <p role="status" className="muted small">
@@ -295,8 +336,8 @@ export function ReviewPanel({
                 selected={selected}
                 setSelected={setSelected}
               />
-              <ReviewReports review={review} />
             </details>
+            <ReviewReports review={review} />
             {!source && (
               <p className="notice">
                 You can export a patch here. Creating a PR requires a GitHub
@@ -341,6 +382,7 @@ export function ReviewPanel({
                         "POST",
                         {
                           mode,
+                          ...(!previous && settings.draftPR && { draft: true }),
                           installationId: Number(installation),
                           ...(mode === "fork" ? { forkName } : {}),
                           title,
@@ -449,7 +491,12 @@ export function ReviewPanel({
                 <h3>Confirm GitHub changes</h3>
                 <p className="muted small">
                   This pushes all reviewed changes to the task branch and{" "}
-                  {previous ? "updates the existing" : "opens a"} pull request.
+                  {previous
+                    ? "updates the existing"
+                    : currentPlan.plan.draft
+                      ? "opens a draft"
+                      : "opens a"}{" "}
+                  pull request.
                 </p>
                 <dl>
                   <dt>Destination</dt>
@@ -596,6 +643,6 @@ export function ReviewPanel({
           </div>
         )}
       </div>
-    </section>
+    </dialog>
   );
 }
