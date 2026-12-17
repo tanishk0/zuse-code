@@ -14,7 +14,7 @@ import { needsWorkflowGrant } from "./workflows.js";
 
 export class PublishingService {
   constructor(readonly repository: Repository, readonly reviews: ReviewService, private github?: GitHubRepositories) {}
-  async plan(owner: string, review: string, input: { mode: "direct" | "fork"; installationId: number; forkName?: string; title: string; body?: string }) {
+  async plan(owner: string, review: string, input: { mode: "direct" | "fork"; installationId: number; forkName?: string; title: string; body?: string; draft?: boolean }) {
     if (!this.github) throw new HttpError(503, "Configure GitHub before publishing; patch export remains available.");
     const { row, artifact } = await this.reviews.artifact(owner, review), source = row.repository as RepositorySource | null;
     if (!source?.taskBranch) throw new HttpError(400, "Only GitHub-backed sessions can publish; export a patch for this development workspace.");
@@ -32,7 +32,7 @@ export class PublishingService {
     if (previous && previous.destination.toLowerCase() !== destination.destination.toLowerCase()) throw new HttpError(409, "This session already publishes to another destination.");
     const plan: PublishPlan = { mode: input.mode, upstream: source.fullName, upstreamId: source.repoId, baseBranch: source.baseBranch,
       ...destination, installationId: input.installationId, branch: branchName(source.taskBranch), expectedHead: previous?.commit_sha ?? null,
-      workflows, title: input.title, body: `${input.body ?? artifact.summary}\n\n<!-- zuse-session:${row.session_id} -->`, date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z") };
+      ...(input.draft && { draft: true }), workflows, title: input.title, body: `${input.body ?? artifact.summary}\n\n<!-- zuse-session:${row.session_id} -->`, date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z") };
     if (!plan.createFork) {
       const { token } = await remote.writeAccess(owner, plan.destination, plan.destinationId!, plan.installationId, undefined, false, workflows);
       if (await remote.branch(plan, token) !== plan.expectedHead) throw new HttpError(409, "Task branch changed outside this session; resolve it before publishing.");

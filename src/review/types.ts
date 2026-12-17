@@ -8,6 +8,7 @@ export interface ReviewArtifact {
   summary: string; agentReport?: string; verification: { source: string; commands: Array<{ command: string; toolError: boolean; output: string }>; note: string };
 }
 export interface PublishPlan {
+  draft?: boolean;
   mode: "direct" | "fork"; upstream: string; upstreamId: number; baseBranch: string;
   destination: string; destinationId: number | null; installationId: number;
   branch: string; expectedHead: string | null; createFork: boolean; workflows: boolean;

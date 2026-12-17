@@ -166,7 +166,7 @@ export class PublishingWorker {
       const prToken = plan.mode === "direct" ? credentials.token : credentials.userToken;
       let pr = await findPR(); await guard();
       if (!pr) {
-        try { pr = await remote.client.rest(`/repos/${plan.upstream}/pulls`, prToken, { title: plan.title, body: plan.body, head: `${plan.destination.split("/")[0]}:${plan.branch}`, base: plan.baseBranch }, signal); }
+        try { pr = await remote.client.rest(`/repos/${plan.upstream}/pulls`, prToken, { title: plan.title, body: plan.body, head: `${plan.destination.split("/")[0]}:${plan.branch}`, base: plan.baseBranch, ...(plan.draft && { draft: true }) }, signal); }
         catch (error) { pr = await findPR(); if (!pr) throw error; }
       } else pr = await remote.client.rest(`/repos/${plan.upstream}/pulls/${pr.number}`, prToken, { title: plan.title, body: plan.body }, signal, "PATCH");
       if (!Number.isSafeInteger(pr.number) || pr.number < 1 || pr.html_url !== `https://github.com/${plan.upstream}/pull/${pr.number}`) throw new HttpError(502, "GitHub returned an invalid pull request result.");
