@@ -1,3 +1,4 @@
+import { useTextDraft } from "../../settings/preferences";
 import { useChatImages } from "../components/ChatImages";
 import { useEffect, useRef, useState } from "react";
 import { allPages, api } from "../../../lib/api";
@@ -19,20 +20,29 @@ function repositoryName(raw: string) {
 export function useNewSession(
   user: User,
   created: (session: Session, instruction: string, images: string[]) => void,
+  source?: Session,
 ) {
   const draft = useChatImages();
   const [models, setModels] = useState<{ id: string; name: string }[]>([]),
     [model, setModel] = useState("");
   const [installations, setInstallations] = useState<Installation[]>([]),
-    [installation, setInstallation] = useState("");
+    [installation, setInstallation] = useState(
+      String(source?.repository?.installationId ?? ""),
+    );
   const [repos, setRepos] = useState<Repo[]>([]),
     [repo, setRepo] = useState(""),
-    [publicRepo, setPublicRepo] = useState("");
+    [publicRepo, setPublicRepo] = useState(
+      source?.repository?.installationId
+        ? ""
+        : (source?.repository?.fullName ?? ""),
+    );
   const [branches, setBranches] = useState<{ name: string }[]>([]),
     [branch, setBranch] = useState("");
   const [workspaces, setWorkspaces] = useState<{ id: string }[]>([]),
     [workspace, setWorkspace] = useState("");
-  const [instruction, setInstruction] = useState(""),
+  const [instruction, setInstruction] = useTextDraft(
+      "new." + (source?.repository?.fullName ?? source?.workspace_ref ?? ""),
+    ),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [loadingRepos, setLoadingRepos] = useState(false),
@@ -65,7 +75,11 @@ export function useNewSession(
             controller.signal,
           );
           setWorkspaces(list);
-          setWorkspace(list[0]?.id ?? "");
+          setWorkspace(
+            list.find((w) => w.id === source?.workspace_ref)?.id ??
+              list[0]?.id ??
+              "",
+          );
         } else
           setInstallations(
             await allPages<Installation>(
@@ -122,7 +136,14 @@ export function useNewSession(
       controller.signal,
     )
       .then((list) => {
-        if (!controller.signal.aborted) setRepos(list);
+        if (!controller.signal.aborted) {
+          setRepos(list);
+          if (String(source?.repository?.installationId) === installation)
+            setRepo(
+              list.find((r) => r.fullName === source?.repository?.fullName)
+                ?.fullName ?? "",
+            );
+        }
       })
       .catch((e) => {
         if (!controller.signal.aborted) setError((e as Error).message);
@@ -141,7 +162,18 @@ export function useNewSession(
     setIssues([]);
     setNextPage(1);
     setLoadingIssues(false);
+    branchRequest.current = null;
+    const timer = setTimeout(() => {
+      if (!name || branchRequest.current) return;
+      try {
+        repositoryName(name);
+      } catch {
+        return;
+      }
+      void loadBranches();
+    }, 600);
     return () => {
+      clearTimeout(timer);
       branchRequest.current?.abort();
       issueRequest.current?.abort();
     };
@@ -153,13 +185,23 @@ export function useNewSession(
     setLoadingIssues(true);
     setError("");
     try {
-      const params = new URLSearchParams({ fullName: repositoryName(name), page: String(nextPage) });
+      const params = new URLSearchParams({
+        fullName: repositoryName(name),
+        page: String(nextPage),
+      });
       if (installation) params.set("installationId", installation);
       const result = await api<{ issues: Issue[]; nextPage: number | null }>(
-        `/github/issues?${params}`, "GET", undefined, controller.signal,
+        `/github/issues?${params}`,
+        "GET",
+        undefined,
+        controller.signal,
       );
       if (controller.signal.aborted) return;
-      setIssues(old => [...new Map([...old, ...result.issues].map(i => [i.number, i])).values()]);
+      setIssues((old) => [
+        ...new Map(
+          [...old, ...result.issues].map((i) => [i.number, i]),
+        ).values(),
+      ]);
       setNextPage(result.nextPage);
     } catch (e) {
       if (!controller.signal.aborted) setError((e as Error).message);
@@ -211,9 +253,15 @@ export function useNewSession(
         throw new Error(
           "Load branches for the selected repository before starting.",
         );
-      const task = instruction.trim() || (issue ? `Fix GitHub issue #${issue.number} and test the change.` : "");
-      const title = (issue ? `#${issue.number} ${issue.title}` : task).slice(0, 90) || "New session";
-      const { issueContext, ...session } = await api<Session & { issueContext?: string }>("/sessions", "POST", {
+      const task =
+        instruction.trim() ||
+        (issue ? `Fix GitHub issue #${issue.number} and test the change.` : "");
+      const title =
+        (issue ? `#${issue.number} ${issue.title}` : task).slice(0, 90) ||
+        "New session";
+      const { issueContext, ...session } = await api<
+        Session & { issueContext?: string }
+      >("/sessions", "POST", {
         title,
         ...(user.development
           ? { workspace }
@@ -228,7 +276,10 @@ export function useNewSession(
               },
             }),
       });
-      const prompt = issueContext ? (task + "\n\n" + issueContext).slice(0, 32000) : task;
+      const prompt = issueContext
+        ? (task + "\n\n" + issueContext).slice(0, 32000)
+        : task;
+      setInstruction("");
       created(session, prompt, draft.images);
     } catch (e) {
       setError((e as Error).message);
@@ -264,7 +315,12 @@ export function useNewSession(
     isPublic,
     name,
     loadBranches,
-    issues, issue, setIssue, nextPage, loadingIssues, loadIssues,
+    issues,
+    issue,
+    setIssue,
+    nextPage,
+    loadingIssues,
+    loadIssues,
     submit,
   };
 }

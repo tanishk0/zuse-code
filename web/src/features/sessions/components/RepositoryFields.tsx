@@ -1,5 +1,4 @@
 import { Icon } from "../../../components/Icon";
-import { StableLabel } from "../../../components/StableLabel";
 import type { NewSessionForm } from "../hooks/useNewSession";
 
 export function RepositoryFields({
@@ -38,7 +37,7 @@ export function RepositoryFields({
       {development ? (
         <label className="source-control">
           <span className="sr-only">Workspace</span>
-          <Icon name="folder" size={22} />
+          <Icon name="folder" size={18} />
           <select
             value={workspace}
             onChange={(e) => setWorkspace(e.target.value)}
@@ -78,7 +77,7 @@ export function RepositoryFields({
           <div className="repository-row">
             <label className="source-control grow">
               <span className="sr-only">Repository</span>
-              <Icon name="github" size={23} />
+              <Icon name="code" size={18} />
               {isPublic ? (
                 <input
                   value={publicRepo}
@@ -111,34 +110,36 @@ export function RepositoryFields({
               )}
               {!isPublic && <Icon name="chevron-down" size={18} />}
             </label>
-            <button
-              className="quiet load-branches"
-              aria-label={loadingBranches ? "Loading branches" : "Load branches"}
-              aria-busy={loadingBranches}
-              type="button"
-              disabled={!name || loadingBranches || loadingRepos}
-              onClick={() => {
-                void loadBranches();
-              }}
-            >
-              <Icon name="refresh" size={15} />
-              <StableLabel
-                idle="Load branches"
-                busy="Loading…"
-                loading={loadingBranches}
-              />
-            </button>
+            {name && (
+              <button
+                className="icon-button load-branches"
+                title="Refresh branches"
+                aria-label={
+                  loadingBranches ? "Loading branches" : "Load branches"
+                }
+                aria-busy={loadingBranches}
+                type="button"
+                disabled={!name || loadingBranches || loadingRepos}
+                onClick={() => {
+                  void loadBranches();
+                }}
+              >
+                <Icon name="refresh" size={15} />
+              </button>
+            )}
           </div>
           <label className="source-control">
             <span className="sr-only">Branch</span>
-            <Icon name="branch" size={22} />
+            <Icon name="branch" size={18} />
             <select
               value={branch}
               onChange={(e) => setBranch(e.target.value)}
               required
               disabled={!branches.length}
             >
-              <option value="">Select branch</option>
+              <option value="">
+                {loadingBranches ? "Finding branches…" : "Select branch"}
+              </option>
               {branches.map((b) => (
                 <option key={b.name}>{b.name}</option>
               ))}
@@ -151,23 +152,44 @@ export function RepositoryFields({
                 <label className="source-control grow">
                   <span className="sr-only">GitHub issue</span>
                   <Icon name="github" size={19} />
-                  <select value={form.issue?.number ?? ""} onChange={e =>
-                    form.setIssue(form.issues.find(i => i.number === Number(e.target.value)))
-                  }>
+                  <select
+                    value={form.issue?.number ?? ""}
+                    onChange={(e) =>
+                      form.setIssue(
+                        form.issues.find(
+                          (i) => i.number === Number(e.target.value),
+                        ),
+                      )
+                    }
+                  >
                     <option value="">No linked issue</option>
-                    {form.issues.map(i => (
-                      <option key={i.number} value={i.number}>#{i.number} {i.title}</option>
+                    {form.issues.map((i) => (
+                      <option key={i.number} value={i.number}>
+                        #{i.number} {i.title}
+                      </option>
                     ))}
                   </select>
                   <Icon name="chevron-down" size={18} />
                 </label>
               )}
               {form.nextPage ? (
-                <button type="button" className="quiet" disabled={form.loadingIssues}
-                  onClick={() => void form.loadIssues()}>
-                  {form.loadingIssues ? "Loading issues…" : form.nextPage === 1 ? "Choose GitHub issue" : "More issues"}
+                <button
+                  type="button"
+                  className="quiet"
+                  disabled={form.loadingIssues}
+                  onClick={() => void form.loadIssues()}
+                >
+                  {form.loadingIssues
+                    ? "Loading issues…"
+                    : form.nextPage === 1
+                      ? "Choose GitHub issue"
+                      : "More issues"}
                 </button>
-              ) : !form.issues.length && <span className="muted small">No open issues</span>}
+              ) : (
+                !form.issues.length && (
+                  <span className="muted small">No open issues</span>
+                )
+              )}
             </div>
           )}
         </>

@@ -27,7 +27,11 @@ export function TaskComposer({
       <textarea
         onPaste={draft.onPaste}
         aria-label="Task instruction"
-        placeholder={form.issue ? "Add optional instructions for this issue…" : "Describe what you want to do…"}
+        placeholder={
+          form.issue
+            ? "Add optional instructions for this issue…"
+            : "Describe what you want to do…"
+        }
         rows={4}
         maxLength={32000}
         value={instruction}
@@ -38,7 +42,6 @@ export function TaskComposer({
         <AttachButton draft={draft} disabled={busy} />
         <label className="model-control">
           <span className="sr-only">Model</span>
-          <Icon name="sparkles" size={15} />
           <select
             className="model-select"
             value={model}
@@ -52,10 +55,17 @@ export function TaskComposer({
               </option>
             ))}
           </select>
+          <Icon name="chevron-down" size={14} />
         </label>
         <button
           className="primary start-task"
-          aria-label={busy ? "Preparing workspace…" : form.issue ? "Fix with Zuse" : "Start session"}
+          aria-label={
+            busy
+              ? "Preparing workspace…"
+              : form.issue
+                ? "Fix with Zuse"
+                : "Start session"
+          }
           aria-busy={busy}
           disabled={
             busy ||
@@ -65,7 +75,11 @@ export function TaskComposer({
           }
           type="submit"
         >
-          <StableLabel idle={form.issue ? "Fix with Zuse" : "Start"} busy="Starting…" loading={busy} />
+          <StableLabel
+            idle={form.issue ? "Fix with Zuse" : "Start"}
+            busy="Starting…"
+            loading={busy}
+          />
           <Icon name="arrow-right" size={17} />
         </button>
       </div>
