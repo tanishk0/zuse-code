@@ -6,12 +6,35 @@ export function developmentToken(value: string) {
   if (value) sessionStorage.setItem("zuse.development.token", value);
   else sessionStorage.removeItem("zuse.development.token");
 }
+export function usageMessage(message: string) {
+  // Older runs stored a generic refusal without a reset timestamp.
+  if (
+    /token (allowance|limit)|model reservation|usage remains reserved|conservative reservation/i.test(
+      message,
+    )
+  ) {
+    return /allowance|limit/i.test(message)
+      ? "Usage limit reached. Check Usage & limits for reset times."
+      : "The request was interrupted. Saved work remains available.";
+  }
+  return message.replace(
+    /(Hourly|Weekly) usage limit reached\. Resets at (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)\./g,
+    (_, period, time) =>
+      period +
+      " usage limit reached. Resets " +
+      new Date(time).toLocaleString(undefined, {
+        dateStyle: "medium",
+        timeStyle: "short",
+      }) +
+      ".",
+  );
+}
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
   ) {
-    super(message);
+    super(usageMessage(message));
   }
 }
 function headers(extra: Record<string, string> = {}) {
@@ -53,16 +76,30 @@ export async function api<T>(
   return result.status === 204 ? (undefined as T) : result.json();
 }
 // Keep one unconfirmed submission per tab and session without saving prompt text.
-export async function submitInstruction(session: string, instruction: string, images: string[] = []) {
-  if (!instruction && images.length) instruction = "Describe the attached images.";
+export async function submitInstruction(
+  session: string,
+  instruction: string,
+  images: string[] = [],
+) {
+  if (!instruction && images.length)
+    instruction = "Describe the attached images.";
   const key = `zuse.pending.${session}`;
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(images.length ? JSON.stringify([instruction, images]) : instruction));
+  const hash = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(
+      images.length ? JSON.stringify([instruction, images]) : instruction,
+    ),
+  );
   const fingerprint = new Uint8Array(hash).join(".");
   const [previous, id] = (sessionStorage.getItem(key) ?? "").split(":");
   const requestId = previous === fingerprint && id ? id : crypto.randomUUID();
   const pending = `${fingerprint}:${requestId}`;
   sessionStorage.setItem(key, pending);
-  await api(`/sessions/${session}/runs`, "POST", { instruction, requestId, ...(images.length && { images }) });
+  await api(`/sessions/${session}/runs`, "POST", {
+    instruction,
+    requestId,
+    ...(images.length && { images }),
+  });
   if (sessionStorage.getItem(key) === pending) sessionStorage.removeItem(key);
 }
 

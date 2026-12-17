@@ -57,17 +57,9 @@ export interface Question {
   answer?: string;
 }
 export interface Usage {
-  tokens: {
-    hourly: number;
-    weekly: number;
-    hourlyLimit: number;
-    weeklyLimit: number;
-    hourlyRemaining: number;
-    weeklyRemaining: number;
-  };
+  percentUsed: { hourly: number; weekly: number };
   resets: { hourly: string; weekly: string };
   storedBytes: number;
-  accounting: string;
 }
 export interface Installation {
   id: number;
@@ -109,6 +101,7 @@ export interface Publication {
   error?: string;
   pr_url?: string;
   plan: {
+    draft?: boolean;
     mode: string;
     destination: string;
     upstream: string;

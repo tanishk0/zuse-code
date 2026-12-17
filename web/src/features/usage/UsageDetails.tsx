@@ -1,33 +1,31 @@
 import type { Usage } from "../../types";
-
 export function UsageDetails({ usage }: { usage: Usage }) {
-  const format = (value: number) => value.toLocaleString();
   return (
-    <>
-      <p className="muted">Your allowance is shared across all sessions.</p>
-      {(["hourly", "weekly"] as const).map((period) => (
-        <div className="usage-period" key={period}>
-          <div className="row spread">
-            <strong>{period === "hourly" ? "This hour" : "This week"}</strong>
-            <span>
-              {format(usage.tokens[period])} /{" "}
-              {format(usage.tokens[`${period}Limit`])}
-            </span>
+    <div className="usage-details">
+      <p className="muted">Your usage is shared across all sessions.</p>
+      {(["hourly", "weekly"] as const).map((period) => {
+        const used = usage.percentUsed[period];
+        return (
+          <div className="usage-period" key={period}>
+            <div className="row spread">
+              <strong>{period === "hourly" ? "This hour" : "This week"}</strong>
+              <span className="muted">{used}% used</span>
+            </div>
+            <progress aria-label={period + " usage"} value={used} max={100} />
+            <p className="muted">
+              Resets{" "}
+              {new Date(usage.resets[period]).toLocaleString(undefined, {
+                dateStyle: "medium",
+                timeStyle: "short",
+              })}
+            </p>
           </div>
-          <progress
-            value={usage.tokens[period]}
-            max={usage.tokens[`${period}Limit`]}
-          />
-          <p className="muted small">
-            {format(usage.tokens[`${period}Remaining`])} tokens remaining ·
-            Resets {new Date(usage.resets[period]).toLocaleString()}
-          </p>
-        </div>
-      ))}
-      <p className="muted small">
-        Saved storage: {(usage.storedBytes / 1024 / 1024).toFixed(1)} MB
-      </p>
-      <p className="notice">{usage.accounting}</p>
-    </>
+        );
+      })}
+      <div className="row spread">
+        <span className="muted">Saved storage</span>
+        {(usage.storedBytes / 1024 / 1024).toFixed(1)} MB
+      </div>
+    </div>
   );
 }
