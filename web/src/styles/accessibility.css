@@ -19,11 +19,11 @@
   .panel-heading,
   .mobile-menu,
   .review-panel {
-    background: #171c18;
+    background: var(--panel);
     backdrop-filter: none;
   }
   dialog {
-    background: #1d221e;
+    background: var(--panel);
     backdrop-filter: none;
   }
   dialog::backdrop {
@@ -34,9 +34,9 @@
 
 @media (prefers-contrast: more) {
   :root {
-    --muted: #c3ccc0;
-    --border: #8b9a84;
-    --material-edge: #8b9a84;
+    --muted: #c8cbd1;
+    --border: #90949d;
+    --material-edge: #90949d;
   }
   .sidebar,
   .session-header,
@@ -44,7 +44,7 @@
   .mobile-menu,
   .review-panel,
   dialog {
-    background: #101510;
+    background: #101113;
     backdrop-filter: none;
   }
   .session-header,
@@ -67,12 +67,12 @@
   .sidebar-label,
   .account small,
   .session-link small {
-    color: #c3ccc0;
+    color: #c8cbd1;
   }
   .source-control,
   .composer,
   .session-link.active {
-    background: #151e15;
+    background: #151619;
   }
 }
 

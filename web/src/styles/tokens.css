@@ -1,6 +1,5 @@
 :root {
-  font-family:
-    -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  font-family: "Inter Variable", "Segoe UI", system-ui, sans-serif;
   font-size: 100%;
   line-height: 1.5;
   font-optical-sizing: auto;
@@ -9,24 +8,22 @@
   color-scheme: dark;
   color: var(--text);
   background: var(--bg);
-  --bg: #101313;
-  --panel: #101111;
-  --raised: #1c2121;
-  --border: #343a39;
-  --muted: #979c98;
-  --text: #efefeb;
-  --accent: #a4d9cb;
-  --accent-hover: #b9e6db;
-  --accent-soft: #a4d9cb12;
-  --green: var(--accent);
-  --sidebar-width: min(17rem, 27vw);
-  --radius: 0.625rem;
-  --material-sidebar: rgb(23 27 27 / 89%);
-  --material-toolbar: rgb(24 29 29 / 84%);
-  --material-dialog: rgb(29 34 30 / 94%);
-  --material-edge: rgb(227 244 226 / 12%);
-  --chrome-height: 4.75rem;
-  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
-  --duration-feedback: 140ms;
+  --dim: #141517;
+  --bg: #18191b;
+  --panel: #1d1e21;
+  --raised: #232528;
+  --high: #2b2d31;
+  --bright: #34373c;
+  --border: #2f3136;
+  --muted: #a0a3ac;
+  --text: #d4d6dc;
+  --accent: var(--text);
+  --accent-hover: #ecedf0;
+  --accent-soft: #27292e;
+  --green: #62bb7a;
+  --red: #e17c81;
+  --sidebar-width: min(18rem, 32vw);
+  --radius: 0.5rem;
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --duration-feedback: 100ms;
 }
