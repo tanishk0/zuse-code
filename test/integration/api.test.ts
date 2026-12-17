@@ -77,7 +77,7 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
   const sessionIds: string[] = [];
   try {
     await migrate(pool); await migrate(pool); await objects.initialize();
-    assert.equal((await pool.query("SELECT count(*) FROM schema_migrations")).rows[0].count, "13");
+    assert.equal((await pool.query("SELECT count(*) FROM schema_migrations")).rows[0].count, "14");
     await repository.user(owner); await repository.user(other);
     await worker.start();
     assert.equal((await app.inject({ url: "/sessions" })).statusCode, 401);
@@ -102,9 +102,12 @@ test("PostgreSQL/S3 API validates ownership, executes follow-ups and restores wi
     const result = await app.inject({ url: `/runs/${run}`, headers });
     assert.equal(result.json().status, "completed", result.body);
     const usage = (await app.inject({ url: "/usage", headers })).json();
-    assert.equal(usage.tokens.hourly, 240);
+    assert.equal("tokens" in usage, false);
+    assert.equal("limits" in usage, false);
+    assert.doesNotMatch(JSON.stringify(usage), /token/i);
+    assert.ok(usage.percentUsed.hourly >= 0 && usage.percentUsed.hourly <= 100);
     assert.ok(usage.storedBytes > 0);
-    assert.equal((await app.inject({ url: "/usage", headers: otherHeaders })).json().tokens.hourly, 0);
+    assert.equal((await app.inject({ url: "/usage", headers: otherHeaders })).json().percentUsed.hourly, 0);
     const legacyKey = `sessions/${id}/legacy.jsonl`;
     await objects.putText(legacyKey, "old data");
     assert.equal(await inventoryStorage(pool, objects), 1);

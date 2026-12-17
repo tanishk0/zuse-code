@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { transaction } from "../db/database.js";
 import { HttpError, Repository } from "../db/repository.js";
-import { lockQuota, tokenUsage } from "../quotas/budgets.js";
+import { checkUsage, lockQuota } from "../quotas/budgets.js";
 import { quotaSettings } from "../quotas/config.js";
 import type { AgentConfig } from "../config.js";
 
@@ -43,9 +43,7 @@ export async function answerQuestion(repository: Repository, owner: string, id: 
     const limits = quotaSettings();
     const active = (await client.query(`SELECT count(*) FROM runs r JOIN sessions s ON s.id=r.session_id WHERE s.owner_id=$1 AND r.status IN ('queued','running')`, [owner])).rows[0].count;
     if (Number(active) >= limits.activeRuns) throw new HttpError(429, "Wait for or cancel your active run before answering this question.");
-    const usage = await tokenUsage(client, owner), reserve = Number((model ?? session.model_config).contextWindow);
-    if (usage.hourly + reserve > limits.hourlyTokens || usage.weekly + reserve > limits.weeklyTokens)
-      throw new HttpError(429, "Token allowance is insufficient to continue; the question remains pending.");
+    await checkUsage(client, owner, limits, Number((model ?? session.model_config).contextWindow));
     const continuation = randomUUID();
     await client.query("UPDATE runs SET status='continued' WHERE id=$1 AND status='waiting_for_user'", [row.run_id]);
     const instruction = `The user answered your saved question. Continue the original task from the committed workspace. Do not replay completed commands.\n${JSON.stringify({ questionId: id, question: row.question, answer })}`;

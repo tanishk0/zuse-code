@@ -65,7 +65,7 @@ export function modelRequest(
   return {
     signal,
     fetch: transport,
-    abort() { controller.abort(new Error("Model reservation lease lost.")); },
+    abort() { controller.abort(new Error("The request was interrupted.")); },
     get timeout() {
       return reason;
     },

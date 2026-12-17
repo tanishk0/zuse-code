@@ -4,7 +4,7 @@ import { transaction } from "../db/database.js";
 import { HttpError, Repository } from "../db/repository.js";
 import type { RunStatus, AgentEvent } from "../events.js";
 import type { PostgresSessionStore } from "../sessions/postgres-store.js";
-import { lockQuota, tokenUsage } from "../quotas/budgets.js";
+import { checkUsage, lockQuota } from "../quotas/budgets.js";
 import { quotaSettings } from "../quotas/config.js";
 import type { AgentConfig } from "../config.js";
 
@@ -46,10 +46,7 @@ export async function submitRun(repository: Repository, owner: string, session: 
       if (active.some((run) => run.session_id === session)) throw new HttpError(409, "An active run already exists in this session.");
       const limits = quotaSettings();
       if (active.length >= limits.activeRuns) throw new HttpError(429, "Active-run allowance exhausted; wait for or cancel the current run.");
-      const usage = await tokenUsage(client, owner);
-      const reservation = Number((model ?? row.model_config).contextWindow);
-      if (usage.hourly + reservation > limits.hourlyTokens || usage.weekly + reservation > limits.weeklyTokens)
-        throw new HttpError(429, "Token allowance is insufficient for the next model reservation. Check /usage for UTC reset times.");
+      await checkUsage(client, owner, limits, Number((model ?? row.model_config).contextWindow));
       const id = randomUUID();
       await client.query("INSERT INTO runs(id,session_id,instruction,status,request_id,image_hash,image_count) VALUES($1,$2,$3,'queued',$4,$5,$6)", [id, session, instruction, requestId, imageHash, images.length]);
       await client.query("INSERT INTO run_outbox(run_id,images) VALUES($1,$2)", [id, images.length ? JSON.stringify(images) : null]);

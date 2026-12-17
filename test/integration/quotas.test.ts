@@ -68,7 +68,8 @@ test("budgets remain atomic across clients, durable across restarts and enforced
     assert.equal((await new Budgets(pool, limits).usage(owner)).tokens.hourly, 700);
     assert.equal((await budgets.usage(other)).tokens.hourly, 0);
     // Every admitted request is bounded independently by the weekly allowance.
-    await assert.rejects(new Budgets(pool, { ...limits, hourlyTokens: 10000, weeklyTokens: 750 }).reserve(run, fence, "test", 100), /allowance/);
+    await assert.rejects(new Budgets(pool, { ...limits, hourlyTokens: 10000, weeklyTokens: 750 }).reserve(run, fence, "test", 100), /Weekly usage limit reached\. Resets at .*T00:00:00.000Z/);
+    await assert.rejects(new Budgets(pool, { ...limits, hourlyTokens: 750, weeklyTokens: 10000 }).reserve(run, fence, "test", 100), /Hourly usage limit reached\. Resets at .*:00:00.000Z/);
     // Outstanding work counts even across a UTC reset; a crashed call settles conservatively after expiry.
     await pool.query("DELETE FROM model_requests");
     const old = await budgets.reserve(run, fence, "test", 1000);

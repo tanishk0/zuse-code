@@ -83,7 +83,15 @@ export function createApp(service: SessionService, identities: ReadonlyMap<strin
     } catch { return reply.code(503).send({ status: "unavailable", error: "Check PostgreSQL, object storage, Redis, the worker and Docker. Start or restart npm start." }); }
   });
   app.get("/models", async () => [{ id: service.model.model, name: service.model.model }]);
-  app.get("/usage", async (request) => new Budgets(service.repository.pool).usage(owner(request)));
+  app.get("/usage", async (request) => {
+    const { tokens, resets, storedBytes, computeMs, webRequests } = await new Budgets(service.repository.pool).usage(owner(request));
+    // Only expose rounded utilization. Raw balances and deployment limits stay internal.
+    const percent = (used: number, limit: number) => Math.min(100, Math.round(100 * used / Math.max(1, limit)));
+    return {
+      percentUsed: { hourly: percent(tokens.hourly, tokens.hourlyLimit), weekly: percent(tokens.weekly, tokens.weeklyLimit) },
+      resets, storedBytes, computeMs, webRequests,
+    };
+  });
   app.get("/workspaces", async () => [...service.workspaces.keys()].map((id) => ({ id })));
   const page = { type: "string", pattern: "^[1-9][0-9]{0,2}$" };
   const installationId = { type: "string", pattern: "^[1-9][0-9]{0,15}$" };
@@ -151,10 +159,10 @@ export function createApp(service: SessionService, identities: ReadonlyMap<strin
   app.get<{ Params: { id: string } }>("/reviews/:id/patch", { schema: { params } }, async (request, reply) => reply
     .header("content-type", "text/x-patch; charset=utf-8").header("content-disposition", `attachment; filename="zuse-${request.params.id}.patch"`)
     .send(await service.reviews.patch(owner(request), request.params.id)));
-  app.post<{ Params: { id: string }; Body: { mode: "direct" | "fork"; installationId: number; forkName?: string; title: string; body?: string } }>("/reviews/:id/publish-plan", { schema: { params, body: {
+  app.post<{ Params: { id: string }; Body: { mode: "direct" | "fork"; installationId: number; forkName?: string; title: string; body?: string; draft?: boolean } }>("/reviews/:id/publish-plan", { schema: { params, body: {
     type: "object", required: ["mode", "installationId", "title"], additionalProperties: false,
     properties: { mode: { type: "string", enum: ["direct", "fork"] }, installationId: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
-      forkName: { type: "string", minLength: 1, maxLength: 100, pattern: "^[A-Za-z0-9_.-]+$" }, title: { type: "string", minLength: 1, maxLength: 200, pattern: "\\S" }, body: { type: "string", maxLength: 10000 } },
+      draft: { type: "boolean" }, forkName: { type: "string", minLength: 1, maxLength: 100, pattern: "^[A-Za-z0-9_.-]+$" }, title: { type: "string", minLength: 1, maxLength: 200, pattern: "\\S" }, body: { type: "string", maxLength: 10000 } },
   } } }, async (request, reply) => reply.code(201).send(await service.publishing.plan(owner(request), request.params.id, request.body)));
   app.get<{ Params: { id: string } }>("/publications/:id", { schema: { params } }, async (request) => service.publishing.get(owner(request), request.params.id));
   for (const operation of ["approve", "retry"] as const) app.post<{ Params: { id: string }; Body: { approvalHash: string; approveFork?: boolean } }>(`/publications/:id/${operation}`, { schema: { params, body: {

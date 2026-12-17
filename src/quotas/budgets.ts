@@ -11,14 +11,27 @@ export async function lockQuota(client: PoolClient) {
   // One deployment-wide lock gives rate, user and compute admissions the same ordering across processes.
   await client.query("SELECT pg_advisory_xact_lock($1)", [QUOTA_LOCK]);
 }
-export async function tokenUsage(client: Pool | PoolClient, owner: string) {
+async function tokenUsage(client: Pool | PoolClient, owner: string) {
   // Admission reads usage before reserve() can run. Settle expired crash reservations
   // here too, otherwise an old outstanding charge can block resuming forever after UTC resets.
   await client.query("UPDATE model_requests SET finished_at=clock_timestamp(),accounting='conservative' WHERE finished_at IS NULL AND expires_at<clock_timestamp()");
   return (await client.query(`SELECT
+      (date_trunc('hour',now() AT TIME ZONE 'UTC')+interval '1 hour') AT TIME ZONE 'UTC' AS "hourlyReset",
+      (date_trunc('day',now() AT TIME ZONE 'UTC')+interval '1 day') AT TIME ZONE 'UTC' AS "dailyReset",
+      (date_trunc('week',now() AT TIME ZONE 'UTC')+interval '1 week') AT TIME ZONE 'UTC' AS "weeklyReset",
     COALESCE(sum(charged_tokens) FILTER (WHERE created_at>=date_trunc('hour',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' OR finished_at IS NULL),0)::float8 AS hourly,
     COALESCE(sum(charged_tokens) FILTER (WHERE created_at>=date_trunc('week',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' OR finished_at IS NULL),0)::float8 AS weekly
-    FROM model_requests WHERE owner_id=$1`, [owner])).rows[0] as { hourly: number; weekly: number };
+    FROM model_requests WHERE owner_id=$1`, [owner])).rows[0] as { hourly: number; weekly: number; hourlyReset: Date; weeklyReset: Date; dailyReset: Date };
+}
+
+export async function checkUsage(client: PoolClient, owner: string, limits: QuotaSettings, required: number) {
+  const usage = await tokenUsage(client, owner);
+  const errors: string[] = [];
+  if (usage.hourly + required > limits.hourlyTokens)
+    errors.push(`Hourly usage limit reached. Resets at ${usage.hourlyReset.toISOString()}.`);
+  if (usage.weekly + required > limits.weeklyTokens)
+    errors.push(`Weekly usage limit reached. Resets at ${usage.weeklyReset.toISOString()}.`);
+  if (errors.length) throw new HttpError(429, errors.join(" "));
 }
 export class Budgets {
   constructor(readonly pool: Pool, readonly limits: QuotaSettings = quotaSettings()) {}
@@ -33,9 +46,7 @@ export class Budgets {
           WHERE r.id=$1 AND r.lease_token=$2 AND r.status='running' AND NOT r.cancel_requested
           AND r.lease_expires_at>clock_timestamp() AND s.status='ready'`, [run, fence])).rows[0];
         if (!row) throw new HttpError(409, "Model request no longer owns a live run.");
-        const usage = await tokenUsage(client, row.owner_id);
-        if (usage.hourly + tokens > this.limits.hourlyTokens || usage.weekly + tokens > this.limits.weeklyTokens)
-          throw new HttpError(429, "Token allowance exhausted or insufficient for the next model reservation. Check /usage for UTC reset times.");
+        await checkUsage(client, row.owner_id, this.limits, tokens);
         const global = (await client.query(`SELECT count(*) FILTER (WHERE created_at>clock_timestamp()-interval '60 seconds')::int AS recent,
           count(*) FILTER (WHERE finished_at IS NULL)::int AS active FROM model_requests`)).rows[0];
         if (global.recent >= this.limits.providerRpm || global.active >= this.limits.providerConcurrency)
@@ -64,17 +75,14 @@ export class Budgets {
       WHERE id=$1 AND finished_at IS NULL`, [id, valid ? reported : null]);
   }
   async usage(owner: string) {
-    const tokens = await tokenUsage(this.pool, owner);
+    const { hourlyReset, weeklyReset, dailyReset, ...tokens } = await tokenUsage(this.pool, owner);
     const compute = (await this.pool.query(`SELECT
       COALESCE(sum(CASE WHEN r.status='running' THEN GREATEST(0,extract(epoch FROM (clock_timestamp()-r.started_at))*1000) ELSE compute_ms END) FILTER(WHERE r.started_at>=date_trunc('hour',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),0)::float8 AS hourly,
       COALESCE(sum(CASE WHEN r.status='running' THEN GREATEST(0,extract(epoch FROM (clock_timestamp()-r.started_at))*1000) ELSE compute_ms END) FILTER(WHERE r.started_at>=date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),0)::float8 AS daily
       FROM runs r JOIN sessions s ON s.id=r.session_id WHERE s.owner_id=$1`, [owner])).rows[0];
     const stored = (await this.pool.query("SELECT COALESCE(sum(bytes),0)::float8 AS bytes FROM storage_usage WHERE owner_id=$1", [owner])).rows[0].bytes;
     const web = (await this.pool.query("SELECT count(*)::int AS hourly FROM web_requests WHERE owner_id=$1 AND created_at>clock_timestamp()-interval '1 hour'", [owner])).rows[0];
-    const resets = (await this.pool.query(`SELECT
-      (date_trunc('hour',now() AT TIME ZONE 'UTC')+interval '1 hour') AT TIME ZONE 'UTC' AS hourly,
-      (date_trunc('day',now() AT TIME ZONE 'UTC')+interval '1 day') AT TIME ZONE 'UTC' AS daily,
-      (date_trunc('week',now() AT TIME ZONE 'UTC')+interval '1 week') AT TIME ZONE 'UTC' AS weekly`)).rows[0];
+    const resets = { hourly: hourlyReset, weekly: weeklyReset, daily: dailyReset };
     return { tokens: { ...tokens, hourlyLimit: this.limits.hourlyTokens, weeklyLimit: this.limits.weeklyTokens,
       hourlyRemaining: Math.max(0, this.limits.hourlyTokens - tokens.hourly), weeklyRemaining: Math.max(0, this.limits.weeklyTokens - tokens.weekly) },
       computeMs: compute, storedBytes: stored, webRequests: { hourly: web.hourly, hourlyLimit: webSettings().hourlyRequests, window: "rolling_60_minutes" }, limits: this.limits, resets, accounting: "Tokens include outstanding and uncertain reservations. Compute time is informational, with no hourly/daily compute allowance or active-run deadline." };

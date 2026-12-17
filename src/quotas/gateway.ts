@@ -103,7 +103,7 @@ export function modelGateway(budgets: Budgets, config: AgentConfig, run: string,
                 }
                 const providerError = message.errorMessage ?? "";
                 message.errorMessage = leaseLost
-                ? "Model reservation lease lost; execution stopped without replaying tools. Saved work remains available."
+                ? "The request was interrupted. Saved work remains available."
                 : status === 401
                 ? "The model provider rejected the API key (HTTP 401). Update ZUSE_API_KEY and continue in this session. Files and history are preserved."
                 : status === 403
@@ -115,16 +115,16 @@ export function modelGateway(budgets: Budgets, config: AgentConfig, run: string,
                 : !sent
                 ? setupError ?? "Model request setup failed before contacting the provider. Check the current model configuration; files and history are preserved."
                 : /\b401\b|unauthorized|invalid.*api.?key|incorrect.*api.?key/i.test(providerError)
-                ? "The provider rejected the API key. Update ZUSE_API_KEY and continue in this session; files and history are preserved. Uncertain usage remains reserved."
+                ? "The provider rejected the API key. Update ZUSE_API_KEY and continue in this session; files and history are preserved."
                 : /\b404\b|model.*(not found|does not exist|not available)/i.test(providerError)
                 ? "The configured model or endpoint is unavailable. Update ZUSE_MODEL and ZUSE_BASE_URL and continue in this session; files and history are preserved."
-                : "Model request failed or was interrupted; uncertain usage remains reserved. Files and history are preserved; check the provider configuration and send a follow-up.";
+                : "Model request failed or was interrupted. Files and history are preserved; check the provider configuration and send a follow-up.";
               }
             }
             yield event;
           }
         } catch {
-          throw new Error("Model gateway could not commit usage; the conservative reservation is retained.");
+          throw new Error("The request could not finish. Please try again.");
         } finally {
           clearInterval(heartbeat);
           transport.dispose();
