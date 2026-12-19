@@ -14,7 +14,7 @@ async function bridge(reply: (attempt: number, response: ServerResponse) => void
   const directory = await mkdtemp(join(tmpdir(), "zuse-eval-http-"));
   const requests: unknown[] = [];
   const tools: string[] = [];
-  const messages: { type: string; message?: string; result?: Result }[] = [];
+  const messages: { type: string; message?: string; result?: Result; args?: unknown }[] = [];
   const server = createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
@@ -79,6 +79,21 @@ function ready(response: ServerResponse) {
     delta: { role: "assistant", content: "Ready." }, finish_reason: "stop" }],
     usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }) + "\n\ndata: [DONE]\n\n");
 }
+
+test("eval bridge normalizes legacy and JSON-encoded edits before dispatch", { timeout: 30000 }, async () => {
+  const change = { oldText: "before", newText: "after" };
+  const path = "notes.txt";
+  const { messages } = await bridge((attempt, response) => {
+    if (attempt > 2) return ready(response);
+    const args = attempt === 1 ? { path, ...change } : { path, edits: JSON.stringify([change]) };
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.end("data: " + JSON.stringify({ id: "edit", model: "fixture", choices: [{ index: 0,
+      delta: { role: "assistant", tool_calls: [{ index: 0, id: "edit-" + attempt, type: "function",
+        function: { name: "edit", arguments: JSON.stringify(args) } }] }, finish_reason: "tool_calls" }] }) + "\n\ndata: [DONE]\n\n");
+  });
+  const normalized = { path, edits: [change] };
+  assert.deepEqual(messages.filter(m => m.type === "tool").map(m => m.args), [normalized, normalized]);
+});
 
 test("eval bridge retries a rejected request without adding an agent turn", { timeout: 30000 }, async () => {
   const { result, requests, messages, tools } = await bridge((attempt, response) => {

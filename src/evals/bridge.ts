@@ -47,6 +47,7 @@ const factories = [createReadToolDefinition, createWriteToolDefinition, createEd
 const definitions = [...factories.map(factory => factory(init.cwd)), ...shellTools];
 const tools: ToolDefinition[] = definitions.map((definition) => {
   return { name: definition.name, label: definition.label, parameters: definition.parameters,
+    prepareArguments: "prepareArguments" in definition ? definition.prepareArguments : undefined,
     description: definition.description.replace("/workspace", () => init.cwd),
     promptSnippet: "promptSnippet" in definition ? definition.promptSnippet : undefined,
     promptGuidelines: "promptGuidelines" in definition ? definition.promptGuidelines : undefined,
