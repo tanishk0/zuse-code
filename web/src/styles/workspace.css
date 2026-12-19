@@ -276,46 +276,60 @@
   border-left: 0.125rem solid var(--muted);
   color: var(--muted);
 }
-.tool {
-  margin: 0.5rem 0;
-  color: var(--muted);
-  font-size: 0.6875rem;
-}
-.tool + .tool {
-  border-top: 0;
-  margin-top: -0.5rem;
-}
 .tool summary {
   display: flex;
   align-items: center;
-  gap: 0.375rem;
-  padding: 0.375rem 0.1875rem;
+  gap: 0.625rem;
+  min-height: 2.25rem;
+  padding: 0.375rem 0;
   list-style: none;
+  line-height: 1.5;
+  cursor: pointer;
+  color: var(--muted);
 }
 .tool summary::-webkit-details-marker {
   display: none;
 }
-.tool summary:before {
-  content: "›";
-  color: var(--muted);
-  font-size: 1.0625rem;
-  margin-right: 0.25rem;
-  line-height: 1;
+.tool summary svg {
+  flex: none;
+  color: var(--text);
+  transition: transform 150ms ease-out;
 }
-.tool[open] > summary:before {
+.tool[open] summary svg {
   transform: rotate(90deg);
 }
-.tool summary code {
-  display: block;
+.tool .status-dot {
+  width: 0.4375rem;
+  height: 0.4375rem;
+  margin: 0 0 0 0.125rem;
+}
+.tool .status-dot.completed {
+  background: #55b078;
+}
+.tool .status-dot.failed {
+  background: #ed7373;
+}
+.tool-action {
+  color: var(--text);
+  flex: none;
+  font-size: 0.9375rem;
+}
+.tool-target {
+  font-size: 0.8125rem;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.tool summary > .small {
-  margin-left: auto;
-  font-size: 0.6875rem;
+.tool[open] .tool-target {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.tool summary:hover .tool-target {
+  color: var(--text);
 }
 .tool pre {
+  font-size: 0.75rem;
+  border-radius: 0.5rem;
   max-height: 20rem;
   overflow: auto;
   padding: 0.75rem;
@@ -357,17 +371,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.activity-toggle .activity-count,
 .activity-toggle .activity-failed {
   flex: none;
-}
-.activity-toggle[data-active="true"] {
-  color: var(--text);
-}
-.activity-count {
-  font-variant-numeric: tabular-nums;
-  color: var(--muted);
-  font-size: 0.75rem;
 }
 .activity-status {
   margin-top: 0.125rem;
@@ -383,7 +388,7 @@
   transform-origin: center;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .activity-line[data-live="true"] .activity-group,
+  .activity-line[data-live="true"] > .tool,
   .activity-phrase {
     animation: activity-enter 200ms ease-out;
   }
@@ -447,9 +452,7 @@
   max-height: min(22rem, 45dvh);
   overflow: auto;
   overscroll-behavior: contain;
-  border-left: 1px solid var(--border);
-  padding-left: 0.75rem;
-  margin: 0.375rem 0 0.75rem 0.375rem;
+  margin-bottom: 0.25rem;
 }
 @media (hover: hover) and (pointer: fine) {
   button.activity-toggle:hover {
@@ -457,6 +460,10 @@
   }
 }
 @media (max-width: 480px) {
+  .tool-action {
+    font-size: 0.875rem;
+  }
+  .tool summary,
   .activity-toggle {
     gap: 0.375rem;
     font-size: 0.75rem;
