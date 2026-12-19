@@ -1,7 +1,6 @@
 import { useState, useEffect, useEffectEvent } from "react";
 import { SparkleIcon } from "@phosphor-icons/react/Sparkle";
 import { MagnifyingGlassIcon } from "@phosphor-icons/react/MagnifyingGlass";
-import { PencilSimpleIcon } from "@phosphor-icons/react/PencilSimple";
 import { GearSixIcon } from "@phosphor-icons/react/GearSix";
 import { BrowserIcon } from "@phosphor-icons/react/Browser";
 import { TerminalIcon } from "@phosphor-icons/react/Terminal";
@@ -13,6 +12,7 @@ export interface ToolItem {
   kind: "tool";
   key: string;
   name: string;
+  target?: string;
   text: string;
   done: boolean;
   error: boolean;
@@ -85,12 +85,29 @@ const phaseIcons = {
 };
 
 type Phase = keyof typeof phrases;
-const labels = {
-  exploring: "Reading & searching",
-  building: "Editing",
-  checking: "Browser",
-  shell: "Terminal",
-  thinking: "Other tools",
+const actions: Record<string, [string, string]> = {
+  read: ["Reading", "file"],
+  write: ["Writing", "file"],
+  edit: ["Editing", "file"],
+  apply_patch: ["Editing", "files"],
+  grep: ["Searching", "code"],
+  find: ["Searching", "files"],
+  ls: ["Listing", "directory"],
+  exec_command: ["Running", "command"],
+  bash: ["Running", "command"],
+  write_stdin: ["Continuing", "terminal session"],
+  browser_open: ["Opening", "preview"],
+  browser_snapshot: ["Inspecting", "page"],
+  browser_interact: ["Interacting with", "page"],
+  browser_console: ["Checking", "browser console"],
+  browser_screenshot: ["Capturing", "screenshot"],
+  webSearch: ["Searching", "the web"],
+  webFetch: ["Fetching", "web page"],
+  downloadAsset: ["Downloading", "asset"],
+  installDependencies: ["Installing", "dependencies"],
+  delegate: ["Delegating", "investigation"],
+  preparePullRequest: ["Preparing", "pull request"],
+  askUser: ["Requesting", "clarification"],
 };
 
 function LiveLabel({ activity }: { activity: Phase }) {
@@ -140,15 +157,10 @@ export function ActivityLine({
   connection: string;
 }) {
   const live = activeRun(run) && latest?.type !== "run.finished";
-  const groups = new Map<Phase, ToolItem[]>();
-  let current: ToolItem | undefined;
-  for (const tool of tools) {
-    const category = phase(tool.name);
-    const group = groups.get(category);
-    if (group) group.push(tool);
-    else groups.set(category, [tool]);
-    if (!tool.done) current = tool;
-  }
+  const [expanded, setExpanded] = useState(false);
+  const current = tools.filter((tool) => !tool.done).at(-1);
+  const earlier = tools.slice(0, -3);
+  const failed = earlier.filter((tool) => tool.error).length;
   const notice = run.cancel_requested
     ? "Stopping…"
     : run.status === "queued"
@@ -162,13 +174,31 @@ export function ActivityLine({
   if (!tools.length && (!live || streaming)) return null;
   return (
     <div className="activity-line" data-live={live}>
-      {Array.from(groups, ([category, entries]) => (
-        <ActivityGroup
-          key={category}
-          category={category}
-          tools={entries}
-          live={live}
-        />
+      {earlier.length > 0 && (
+        <button
+          className="activity-toggle"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          <Icon name={expanded ? "chevron-down" : "chevron"} size={13} />
+          <span>
+            {expanded ? "Hide" : "Show"} {earlier.length} earlier{" "}
+            {earlier.length === 1 ? "step" : "steps"}
+          </span>
+          {failed > 0 && (
+            <span className="activity-failed">{failed} failed</span>
+          )}
+        </button>
+      )}
+      {expanded && earlier.length > 0 && (
+        <div className="activity-log" role="region" aria-label="Earlier steps">
+          {earlier.map((tool) => (
+            <ToolRow key={tool.key} tool={tool} live={live} />
+          ))}
+        </div>
+      )}
+      {tools.slice(-3).map((tool) => (
+        <ToolRow key={tool.key} tool={tool} live={live} />
       ))}
       {live && !streaming && (
         <div className="activity-status">
@@ -185,76 +215,40 @@ export function ActivityLine({
   );
 }
 
-function ActivityGroup({
-  category,
-  tools,
-  live,
-}: {
-  category: Phase;
-  tools: ToolItem[];
-  live: boolean;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const failed = tools.filter((t) => t.error).length;
-  const pending = tools.filter((t) => !t.done).length;
-  const Glyph = category === "building" ? PencilSimpleIcon : phaseIcons[category];
+function ToolRow({ tool, live }: { tool: ToolItem; live: boolean }) {
+  const [action, fallback] = Object.hasOwn(actions, tool.name)
+    ? actions[tool.name]!
+    : ["Using", "tool"];
+  const status = tool.error
+    ? "Failed"
+    : tool.done
+      ? "Completed"
+      : live
+        ? "Running"
+        : "Interrupted";
   return (
-    <div className="activity-group">
-      <button
-        className="activity-toggle"
-        data-active={live && pending > 0}
-        aria-expanded={expanded}
-        onClick={() => setExpanded(!expanded)}
-      >
-        <Glyph size={15} aria-hidden="true" />
-        <span>{labels[category]}</span>
-        <span className="activity-count">
-          {tools.length} {tools.length === 1 ? "step" : "steps"}
+    <details className="tool">
+      <summary>
+        <Icon name="chevron" size={14} />
+        <span
+          className={"status-dot " + status.toLowerCase()}
+          title={status}
+          role="img"
+          aria-label={status}
+        />
+        <span className="tool-action">{action}</span>
+        <span className="tool-target" title={tool.target}>
+          {tool.target || fallback}
         </span>
-        {!!failed && <span className="activity-failed">{failed} failed</span>}
-        {!live && !!pending && <span>{pending} interrupted</span>}
-        <Icon name={expanded ? "chevron-down" : "chevron"} size={13} />
-      </button>
-      {expanded && (
-        <div
-          className="activity-log"
-          role="region"
-          aria-label={labels[category] + " history"}
-        >
-          {tools.map((tool) => (
-            <details className="tool" key={tool.key}>
-              <summary>
-                <span
-                  className={
-                    "status-dot " +
-                    (tool.error
-                      ? "failed"
-                      : tool.done
-                        ? "completed"
-                        : live
-                          ? "running"
-                          : "")
-                  }
-                />
-                <code>{tool.name}</code>
-                <span className="muted small">
-                  {tool.error
-                    ? "Failed"
-                    : tool.done
-                      ? "Finished"
-                      : live
-                        ? "Running"
-                        : "Interrupted"}
-                </span>
-              </summary>
-              <pre>
-                {tool.text ||
-                  (tool.done ? "No output recorded." : "No output yet.")}
-              </pre>
-            </details>
-          ))}
-        </div>
-      )}
-    </div>
+      </summary>
+      <pre>
+        {tool.text ||
+          (tool.done
+            ? "No output recorded."
+            : live
+              ? "No output yet."
+              : "Interrupted.")}
+      </pre>
+    </details>
   );
 }

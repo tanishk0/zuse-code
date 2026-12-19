@@ -40,6 +40,7 @@ function items(events: Activity[]) {
       }
       if (value.text) tool.text = value.text;
       if (value.name) tool.name = value.name;
+      if (value.target) tool.target = value.target;
       if (event.type === "tool.completed") {
         tool.done = true;
         tool.error = value.isError ?? false;
