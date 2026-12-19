@@ -1,58 +1,71 @@
 # Agent evals
 
-Harbor runs Zuse in its task containers, applies the time limits, and grades the results. The default is **Zuse Eval v1**: 60 fixed Python repair tasks from HumanEvalFix and QuixBugs. See [the task catalog](catalog/README.md) for provenance, qualification and selection rules.
+Harbor runs each task in Docker, enforces time limits and grades the result. By default, Zuse runs **six development tasks** from the 60-task [Zuse Eval v1 catalog](catalog/README.md).
 
-## Setup
+## First run without an API key
 
-Requires Node >=22.19, uv, Python 3.12, and Docker with Linux containers. Use the repository `.env` for `ZUSE_API_KEY` and model settings.
+Run all commands from the **repository root** in a Git checkout. Install Node.js 22.19+ with npm, Git, uv and Docker with a running Linux engine. The tool runtime targets Linux x86-64. Use Python 3.12 for the controller (uv can install it). You can leave the Zuse app, database and worker stopped.
 
 ```powershell
+# Install dependencies once. Skip npm ci if the root dependencies are already installed.
+npm ci
 uv sync --project evals --python 3.12 --frozen
+
+# Run one local fixture with a scripted model, then verify resume.
+npm run eval:smoke
+```
+
+Look for `Harbor smoke passed`. This exercises all eight tools, grading and reporting without contacting a model provider. A cold run needs internet access for dependencies, Docker images and the Linux tool binaries. Packing the runtime can take a few minutes. Subsequent runs reuse it.
+
+## Run with your model
+
+Set `ZUSE_MODEL` to a tool-capable model ID and `ZUSE_API_KEY` to its key in the repository root `.env` or your shell. The default `ZUSE_BASE_URL` is `https://integrate.api.nvidia.com/v1`. For another compatible endpoint, set its base URL too. See [the example settings](../.env.example) for token limits. Existing shell variables take precedence.
+
+```powershell
 npm run eval -- check
 ```
 
-The first Zuse run prepares a shared Linux tool runtime. It is cached for later runs.
-The controller exposes the six file tools plus Zuse's production `exec_command`
-and `write_stdin`. Default calls reuse Bash across commands, including the
-working directory, variables and functions. Use `isolated: true` for a fresh
-process. A task-local process keeps up to three running commands alive between
-calls, including while other tools run. Harbor owns the workspace,
-prepared dependencies, network policy and deadline. The process guard removes
-rollout processes before verification. Browser, package proxy, GitHub and session
-recovery workflows are covered separately by application tests.
-Start a fresh baseline for this shell interface. The comparison signature
-separates it from older Bash-only runs.
-The frozen catalog already records qualification; you do not need to repeat all control runs to start evaluating Zuse.
-
-## Run
+Confirm the Linux engine is ready, the model is correct and `API key configured: True` appears. This checks local settings only. The following commands make real model requests and may incur charges. Pick one to start.
 
 ```powershell
-# Default: six fixed development tasks (three from each source).
+# Two tasks total. --limit applies separately to HumanEvalFix and QuixBugs.
+npm run eval -- run --limit 1 --label two-task-check
+
+# Default six tasks, three per source.
 npm run eval -- run --label first-check
 
-# Full curated set: 60 tasks, including 10 held out for release checks.
+# All 60 curated tasks, including 10 held out for release checks.
 npm run eval -- run --suite zuse-v1 --label baseline-v1
-
-# Batches of 10 with a five-minute pause between batches.
-npm run eval -- run --suite zuse-v1 --batch-size 10 --batch-interval 300
-
-# 30 additional repository tasks selected to expose agent/harness weaknesses.
-npm run eval -- run --suite harness-v1 --batch-size 10 --batch-interval 300
-
-# Existing 60 function repairs plus the new 30 repository tasks.
-npm run eval -- run --suite zuse-extended-v1 --batch-size 10 --batch-interval 300
-
-# One task from each source while checking the setup.
-npm run eval -- run --limit 1 --label two-task-check
 ```
 
-One task runs at a time, with a shared **30 RPM** limiter. By default, the runner pauses **60 seconds after every 10 tasks**, including failed tasks, before starting the next batch. Batches span benchmark sources; there is no pause after the final task. Change these with `--batch-size` and `--batch-interval` (seconds), or use `--batch-interval 0` to disable pauses. Batch pauses are cancellable and happen before environment setup, outside the agent's time limit. The settings are saved in the manifest and used on resume; resume starts a fresh batch of the remaining tasks. Older experiments without batch settings retain their original behavior.
+Keep the `--` after `eval` so npm forwards the flags. Run one experiment at a time. The curated catalog is already qualified. You can skip `validate-curated` during setup.
+
+## Troubleshooting
+
+| Symptom | What to do |
+| --- | --- |
+| Missing `tsx` or a Node package | Run `npm ci` from the root with dev dependencies enabled. |
+| `uv` is missing or Python setup failed | Install uv, reopen your terminal and rerun the sync command above. |
+| Docker unavailable | Start Docker Desktop in Linux containers mode. Check that `docker info --format "{{.OSType}}"` prints `linux` in the same terminal. |
+| Interrupted build, missing `runtime-*.tar.json` or a corrupt runtime | Run `npm run eval -- prepare-runtime` to verify or rebuild the cached archive, then start a new run. Keep the rest of `evals/.cache` for existing experiments. |
+| Empty run folder or incomplete preparation | Start a new run. Resume requires a ready `manifest.json`. |
+| Source changed on resume | The runner fingerprints the whole checkout, including documentation and uncommitted files. Start a new experiment after edits. |
+| No valid score | Open `comparison.md` for the failure reason. See the retry instructions below for infrastructure failures. |
+
+## Larger runs
+
+```powershell
+# Run all 90 tasks in 9 batches of 10 with a five-minute pause between batches.
+npm run eval -- run --suite zuse-extended-v1 --batch-size 10 --batch-interval 300
+```
+
+The suite includes 60 function repairs and 30 SWE-bench Lite repository tasks. Tasks run one at a time with a shared **30 RPM** limit. Failed tasks count toward the batch size. The runner skips the pause after the last batch and starts a fresh batch on resume.
 
 Curated tasks allow ten minutes of agent time each; agents can finish earlier. A full run can take hours. Graders are bounded and run with preinstalled dependencies. Harbor does not retry tasks. Pi can retry a transient HTTP failure twice before a model response starts, keeping the same agent context. Every HTTP attempt passes through the limiter and counts as a model call; JSON also records HTTP retries and rate-limit responses. A 429 uses `Retry-After`, or a shared 60-second cooldown when no header is supplied. This request-level waiting still counts against the task deadline. NVIDIA can reject requests below the configured RPM; exhausted retries produce **no valid score**, not a 0% benchmark result. If throttling continues, increase `--batch-interval` or lower `--rpm`.
 
 Curated tasks use the pinned image Python directly. The optional legacy SWE-bench Lite suites (`benchmarks-smoke` and `benchmarks`) still activate their prepared `testbed` environment.
 
-The new [Harness v1 selection and review](catalog/harness-v1.md) contains 30 SWE-bench Lite tasks across 12 repositories. These add async handlers, database routing, import/path isolation, CLI contracts, serialization, array semantics, composition and documentation builds. Selection followed a read-only review of 60 shortlisted issues and verifier evidence, with reasons for every inclusion and exclusion. **These 30 have not had local oracle/no-op qualification or agent runs.** Their original issues and tests stay unchanged; reviewed text/test hashes are checked before preparation. Diagnostic tags and harness signals are retained in manifests and JSON reports, outside agent instructions. Use `--suite harness-v1 --limit 1` for a small setup check later. Repository tasks retain the adapter's 3,000-second agent/verifier limits and may require large image downloads.
+[Harness v1](catalog/harness-v1.md) covers 12 repositories. The catalog records the selection rationale, diagnostic tags and hashes of the reviewed issue text and tests. These tasks may require large image downloads and have 3,000-second agent and verifier limits. Diagnostic metadata stays out of the agent instructions.
 
 ## Results
 
@@ -70,12 +83,15 @@ runtime.json        Tool versions; the executable archive is shared in .cache/.
 
 Metrics: success, reward, execution time, input/output tokens, model/tool calls, failed tool calls and failure reason. JSON includes overall and per-source totals: resolution rate, average reward/time/tokens/calls, tool failure rate and timeout rate. Unknown usage is `null`. Input totals include cached tokens. A failed command or missing library does not automatically make the task an infrastructure failure.
 
+Use the folder name printed by the runner. In PowerShell, enter it once when prompted and choose the command you need.
+
 ```powershell
-npm run eval -- report <run-id>
-npm run eval -- resume <run-id>
-npm run eval -- resume <run-id> --retry-failed
-npm run eval -- resume <run-id> --retry-failed --limit 32
-npm run eval -- run --label next-version --baseline <run-id>
+$runId = Read-Host "Run ID"
+npm run eval -- report $runId
+npm run eval -- resume $runId
+npm run eval -- resume $runId --retry-failed
+npm run eval -- resume $runId --retry-failed --limit 32
+npm run eval -- run --label next-version --baseline $runId
 ```
 
 Reports automatically compare with earlier compatible runs. Resume skips completed tasks and requires the same code, model, tasks and configuration. After changing the agent, start a new run. Keep its shared runtime cache if it may need resuming. Source copies, provider request journals and duplicate event logs are not saved.
@@ -88,20 +104,27 @@ QuixBugs grader revision 2 compares the submitted fix with a protected original,
 
 The curated manifest pins benchmark revisions, normalized task hashes, base image digests and test dependency versions. Harbor uploads hidden tests after execution; rollout processes are stopped before grading. First-time image builds still need package downloads. Curated tasks save a text patch and final workspace files, using a temporary before-copy that is removed after capture; Git tasks use Git's binary patch format.
 
+## Tool environment
+
+Zuse runs the six file tools plus `exec_command` and `write_stdin`. Bash retains the working directory, variables and functions between calls. Use `isolated: true` for a fresh process. Up to three foreground commands can stay active. Harbor controls the workspace, network and deadline. The process guard stops rollout processes before verification. Browser, package proxy, GitHub and session recovery workflows have separate application tests.
+
 ## Development checks
 
 ```powershell
+# Python unit tests and TypeScript bridge and rate limiter tests.
 npm --prefix evals test
 npm run test:eval
-# Optional: repeat reference/no-op qualification for the frozen set (Docker, no model calls).
+
+# Docker integration checks with a scripted local model.
+npm run eval:smoke
+uv run --project evals --frozen python evals/tests/curated_pipeline.py
+
+# Optional reference and no-op controls for the frozen set. No model calls.
 npm run eval -- validate-curated
-# Real Harbor/Docker pipeline using a local fake model; no NVIDIA requests:
-cd evals
-.venv/Scripts/python.exe tests/smoke_pipeline.py
-# Probe both curated Python images through Zuse, without solving tasks or using NVIDIA:
-.venv/Scripts/python.exe tests/curated_pipeline.py
-# Replay saved QuixBugs submissions against the immutable-original grader (no model calls):
-.venv/Scripts/python.exe tests/quixbugs_grader_pipeline.py <run-id>
+
+# Replay a saved QuixBugs run against the immutable-original grader.
+$runId = Read-Host "Run ID"
+uv run --project evals --frozen python evals/tests/quixbugs_grader_pipeline.py $runId
 ```
 
-On Linux use `.venv/bin/python`. The small `smoke/fix-sum` fixture is only for testing the integration; its results are separate from benchmark scores.
+The curated integration probe deliberately leaves both bugs unfixed. Two valid zero rewards are expected. Scripted checks are excluded from performance comparisons.
