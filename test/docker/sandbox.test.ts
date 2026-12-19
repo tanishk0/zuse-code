@@ -196,6 +196,29 @@ test("shell sessions yield, poll only new output, support stdin and stop indepen
   } finally { await sandbox.dispose(); await rm(directory, { recursive: true, force: true }); }
 });
 
+test("persistent Bash keeps background servers through tools and checkpoints only until run end", { timeout: 90000 }, async () => {
+  const directory = await fixture();
+  const sandbox = await DockerSandbox.create(directory);
+  try {
+    const run = (cmd: string) => sandbox.execute("exec_command", { cmd });
+    const start = await run("export LABEL=kept; (cd /workspace && python3 -m http.server 8124 --bind 127.0.0.1) >/tmp/server.log 2>&1 & server=$!");
+    assert.deepEqual(start.details, { exit_code: 0 });
+    assert.ok(sandbox.hasServices);
+    await sandbox.execute("write", { path: "index.html", content: "<title>Persistent preview</title>" });
+    await sandbox.checkpoint(join(directory, "saved.tar"));
+    const url = "http://127.0.0.1:8124/";
+    for (const path of ["", "index.html"]) {
+      assert.match(text(await sandbox.execute("browser_open", { url: url + path })), /HTTP 200.*Persistent preview/);
+    }
+    const probe = "python3 -c 'import socket; socket.create_connection((\"127.0.0.1\",8124),2)'";
+    assert.deepEqual((await run(probe)).details, { exit_code: 0 });
+    await sandbox.stopBackgroundJobs();
+    await sandbox.freeze();
+    assert.ok(await sandbox.wake(sandbox.name));
+    assert.match(text(await run("echo $LABEL; " + probe)), /kept[^]*Connection refused/);
+  } finally { await sandbox.dispose(); await rm(directory, { recursive: true, force: true }); }
+});
+
 test("a yielded server stays reachable until interrupted and pipe input supports EOF", { timeout: 60000 }, async () => {
   const directory = await fixture();
   const sandbox = await DockerSandbox.create(directory);
@@ -241,6 +264,23 @@ test("browser attaches to a slow shell server and leaves it running after a prev
     assert.deepEqual(sandbox.shellIds, [(server.details as { session_id: number }).session_id]);
     assert.match(text(await sandbox.execute("browser_open", args)), /HTTP 200.*Shell preview/);
     assert.match(text(await sandbox.execute("exec_command", { cmd: "echo still-usable" })), /still-usable/);
+  } finally { await sandbox.dispose(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test("browser navigation reuses the dynamic preview server for subsequent routes", { timeout: 60000 }, async () => {
+  const directory = await fixture();
+  await writeFile(join(directory, "preview.cjs"), `require("node:http").createServer((req,res) => {
+    res.setHeader("Content-Type","text/html");
+    res.end("<title>Dynamic " + req.url + " " + process.pid + "</title>");
+  }).listen(8125, "127.0.0.1");`);
+  const sandbox = await DockerSandbox.create(directory);
+  try {
+    const url = "http://127.0.0.1:8125/";
+    const first = text(await sandbox.execute("browser_open", { url, command: "node preview.cjs" }));
+    const pid = first.match(/Dynamic \/ (\d+)/)?.[1];
+    assert.ok(pid, first);
+    const second = text(await sandbox.execute("browser_open", { url: url + "merge" }));
+    assert.ok(second.includes("HTTP 200") && second.includes("Dynamic /merge " + pid), second);
   } finally { await sandbox.dispose(); await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -373,8 +413,8 @@ test("cancellation and tool deadlines kill commands and leave the workspace usab
     assert.match(text(await sandbox.execute("write_stdin", { session_id, chars: "ok\n" })), /received-ok/);
     assert.equal(text(await sandbox.execute("exec_command", { cmd: 'echo "$LABEL:$$"' })), '{"exit_code":0}\nkept:' + pid + '\n');
     assert.match(text(await sandbox.execute("exec_command", { cmd: "test ! -f leaked.txt && echo clean" })), /clean/);
-    // Detached children from successful commands must not persist either.
-    await sandbox.execute("exec_command", { cmd: "(sleep 1; echo leaked > /workspace/leaked.txt) >/dev/null 2>&1 & echo background-started" });
+    // One-off commands still cannot leave background work behind.
+    await sandbox.execute("exec_command", { cmd: "(sleep 1; echo leaked > /workspace/leaked.txt) >/dev/null 2>&1 & echo background-started", isolated: true });
     assert.match(text(await sandbox.execute("exec_command", { cmd: "sleep 1.2; test ! -f leaked.txt && echo clean" })), /clean/);
   } finally {
     await sandbox?.dispose();
@@ -416,8 +456,11 @@ test("real Pi agent outside Docker fixes and checks code inside Docker", { timeo
     for await (const _chunk of req) { /* consume request */ }
     switch (step++) {
       case 0: response(res, { name: "read", args: { path: "/workspace/sum.mjs" } }); break;
-      case 1: response(res, { name: "edit", args: { path: "/workspace/sum.mjs", edits: [{ oldText: "a - b", newText: "a + b" }] } }); break;
-      case 2: response(res, { name: "exec_command", args: { cmd: "node sum.test.mjs" } }); break;
+      // Each replacement depends on the preceding one reaching the actual file.
+      case 1: response(res, { name: "edit", args: { path: "/workspace/sum.mjs", oldText: "a - b", newText: "b + a" } }); break;
+      case 2: response(res, { name: "edit", args: { path: "/workspace/sum.mjs", edits: JSON.stringify([{ oldText: "b + a", newText: "(a + b)" }]) } }); break;
+      case 3: response(res, { name: "edit", args: { path: "/workspace/sum.mjs", edits: [{ oldText: "(a + b)", newText: "a + b" }] } }); break;
+      case 4: response(res, { name: "exec_command", args: { cmd: "node sum.test.mjs" } }); break;
       default: response(res);
     }
   });
@@ -432,7 +475,7 @@ test("real Pi agent outside Docker fixes and checks code inside Docker", { timeo
     const events: AgentEvent[] = [];
     assert.equal(await agent.prompt("Fix sum, run the test", (event) => events.push(event)), "completed");
     const finished = events.filter((event) => event.type === "tool.completed");
-    assert.deepEqual(finished.map((event) => event.name), ["read", "edit", "exec_command"]);
+    assert.deepEqual(finished.map((event) => event.name), ["read", "edit", "edit", "edit", "exec_command"]);
     assert.ok(finished.every((event) => !event.isError), JSON.stringify(finished));
     assert.ok(finished.some((event) => event.text.includes("fixture passed")));
     assert.match(await readFile(join(directory, "sum.mjs"), "utf8"), /a - b/);
