@@ -210,7 +210,15 @@ export function SessionView({
     (p) => p.status !== "awaiting_approval",
   );
   const publishing = publications.some(busyPublication);
-  const prLabel = published ? "Update PR" : "Create PR";
+  const prLabel = published ? "Publish changes" : "Create PR";
+  const pushDraft =
+    last &&
+    events[last.id]
+      ?.filter(
+        (e) =>
+          e.payload.name === "preparePullRequest" && e.type === "tool.started",
+      )
+      .at(-1)?.payload.target === "direct push";
   const hasDraft =
     last?.status === "completed" &&
     !session.recovery &&
@@ -551,7 +559,7 @@ export function SessionView({
                         onClick={() => setReviewing("pr")}
                       >
                         <Icon name="pull" />
-                        Review PR draft
+                        {pushDraft ? "Review direct push" : "Review PR draft"}
                       </button>
                     )
                   )}
