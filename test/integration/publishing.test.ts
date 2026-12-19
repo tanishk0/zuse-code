@@ -85,6 +85,7 @@ test("reviews bind explicit approval to immutable trees and publishing reconcile
       const pr = { number: prs.length + 1, state: "open", upstream: name, title: body.title, body: body.body, head: { ref: branch, repo: destination }, base: { ref: body.base }, html_url: `https://github.com/${name}/pull/${prs.length + 1}` };
       prs.push(pr); if (lostPR) { lostPR = false; throw new Error("response lost after successful PR creation"); } return response(pr, 201);
     }
+    if (/^\/pulls\/\d+$/.test(suffix) && !mutation) return response(prs.find(pr => pr.number === Number(suffix.split("/")[2])));
     if (/^\/pulls\/\d+$/.test(suffix)) { writes.push({ path, body }); const pr = prs.find((item) => item.upstream === name && item.number === Number(suffix.split("/")[2])); Object.assign(pr, body); return response(pr); }
     return response({}, 404);
   });
@@ -200,6 +201,48 @@ test("reviews bind explicit approval to immutable trees and publishing reconcile
     assert.equal((await service.publishing.get(owner, stoppedPlan.id)).status, "queued");
     holdUpload = false; worker = new PublishingWorker(repository, service.reviews, jobs, github); await worker.start();
     const restarted = await publication(stoppedPlan.id); assert.equal(restarted.status, "succeeded", restarted.error); assert.equal(prs.length, 2);
+
+    // A merged PR may have had its branch automatically deleted.
+    prs[0].state = "closed"; prs[0].merged = true;
+    prs[0].merge_commit_sha = "b".repeat(40);
+    commits.set(prs[0].merge_commit_sha, { sha: prs[0].merge_commit_sha, tree: { sha: second.treeSha } });
+    branches.delete("alpha/project:" + plan.plan.branch);
+    const followup = await service.reviews.create(owner, session.id); treeSha = followup.treeSha;
+    const next = await service.publishing.plan(owner, followup.id, { mode: "direct", installationId: 1, title: "After merge" });
+    assert.notEqual(next.plan.branch, plan.plan.branch);
+    assert.equal(next.plan.expectedHead, null);
+    assert.equal(next.plan.previousHead, recovered.commit_sha);
+    await service.publishing.approve(owner, next.id, next.approval_hash, false);
+    const opened = await publication(next.id);
+    assert.equal(opened.status, "succeeded", opened.error);
+    assert.equal(prs.length, 3);
+    assert.equal(prs[2].head.ref, next.plan.branch);
+    assert.equal(commits.get(opened.commit_sha).parents[0].sha, prs[0].merge_commit_sha);
+    const again = await service.publishing.plan(owner, followup.id, { mode: "direct", installationId: 1, title: "Follow-up" });
+    assert.equal(again.plan.branch, next.plan.branch);
+    assert.equal(again.plan.expectedHead, opened.commit_sha);
+
+    branches.set("alpha/project:main", fixture.baseSha);
+    const start = writes.length;
+    const pushInput = { push: true, mode: "direct" as const, installationId: 1, title: "Push reviewed code" };
+    const pushResponse = await app.inject({ method: "POST", url: `/reviews/${followup.id}/publish-plan`, headers, payload: pushInput });
+    assert.equal(pushResponse.statusCode, 201, pushResponse.body);
+    const push = pushResponse.json();
+    assert.equal(push.plan.branch, "main");
+    assert.equal(writes.length, start);
+    branches.set("alpha/project:main", "e".repeat(40));
+    await service.publishing.approve(owner, push.id, push.approval_hash, false);
+    assert.equal((await publication(push.id)).status, "failed");
+    assert.equal(writes.length, start);
+    branches.set("alpha/project:main", fixture.baseSha);
+    await service.publishing.approve(owner, push.id, push.approval_hash, false, true);
+    const pushed = await publication(push.id);
+    assert.equal(pushed.status, "succeeded", pushed.error);
+    assert.equal(branches.get("alpha/project:main"), pushed.commit_sha);
+    assert.equal(pushed.pr_url, null);
+    assert.equal(prs.length, 3);
+    assert.equal(writes.slice(start).some(w => w.path.includes("/pulls")), false);
+    await assert.rejects(service.publishing.plan(owner, followup.id, pushInput), /already on the base/);
   } finally {
     await app.close(); await worker.close();
     const cleanup = new PublishingWorker(repository, service.reviews, jobs, github); await cleanup.queue.obliterate({ force: true }); await cleanup.close();

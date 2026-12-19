@@ -104,11 +104,13 @@ export class PublishingWorker {
       }
       await save("UPDATE publications SET destination_id=$2 WHERE id=$1", [id, destination.id]);
       let credentials = await remote.writeAccess(row.owner_id, plan.destination, destination.id, plan.installationId, signal, true, plan.workflows);
-      const recorded = (await client.query("SELECT * FROM publication_heads WHERE session_id=$1", [row.session_id])).rows[0];
+      if (plan.push && (plan.mode !== "direct" || plan.destinationId !== plan.upstreamId || plan.branch !== row.source.baseBranch || !plan.expectedHead))
+        throw new HttpError(409, "Invalid base branch push plan.");
+      const recorded = !plan.push && (await client.query("SELECT * FROM publication_heads WHERE session_id=$1", [row.session_id])).rows[0];
       if (recorded && (recorded.destination_id !== String(destination.id) && Number(recorded.destination_id) !== destination.id)) throw new HttpError(409, "Another destination is already bound to this session.");
-      if (recorded && recorded.commit_sha !== plan.expectedHead && recorded.commit_sha !== row.commit_sha) throw new HttpError(409, "A newer approved publication already changed this branch.");
+      if (recorded && recorded.commit_sha !== (plan.previousHead ?? plan.expectedHead) && recorded.commit_sha !== row.commit_sha) throw new HttpError(409, "A newer approved publication already changed this branch.");
       const before = await remote.branch(plan, credentials.token, signal);
-      if (before !== plan.expectedHead && before !== row.commit_sha) throw new HttpError(409, "Remote task branch changed; review the destination before retrying.");
+      if (before !== plan.expectedHead && (!row.commit_sha || before !== row.commit_sha)) throw new HttpError(409, "Remote branch changed. Prepare a new plan to review the destination.");
       // A closed, retargeted or replaced PR must not receive a branch update.
       // Check before writing Git objects, then reconcile again after the ref update.
       const query = new URLSearchParams({ state: "all", head: `${plan.destination.split("/")[0]}:${plan.branch}`, base: plan.baseBranch, per_page: "100" });
@@ -119,13 +121,14 @@ export class PublishingWorker {
         const matches = list.filter((pr: any) => Number(pr.head?.repo?.id) === Number(destination.id) && pr.head?.ref === plan.branch && pr.base?.ref === plan.baseBranch);
         if (matches.length > 1) throw new HttpError(409, "Multiple pull requests use this task branch; resolve them before retrying.");
         const match = matches[0];
-        if (recorded?.pr_number && Number(recorded.pr_number) !== match?.number)
+        if (recorded?.branch === plan.branch && recorded.pr_number && Number(recorded.pr_number) !== match?.number)
           throw new HttpError(409, "The session pull request no longer matches the approved branches.");
         if (match && (match.state !== "open" || !String(match.body ?? "").includes(`<!-- zuse-session:${row.session_id} -->`)))
-          throw new HttpError(409, "Existing task pull request is closed or was not created by this session.");
+          throw new HttpError(409, "The pull request closed or lost its session marker. Prepare a new plan before publishing.");
         return match;
       };
-      if (before) await findPR();
+      if (before && !plan.push) await findPR();
+      const parent = plan.mergeParent ?? plan.previousHead ?? plan.expectedHead ?? artifact.baseSha;
       // Reuse a durably recorded commit after a lost ref-update/PR response; never rebuild from the live workspace.
       if (!row.commit_sha) {
         for (const blob of artifact.blobs) {
@@ -139,14 +142,14 @@ export class PublishingWorker {
         await guard();
         const identity = { name: "Zuse Code", email: "zuse@users.noreply.github.com", date: plan.date };
         const commit = await remote.client.rest(`/repos/${plan.destination}/git/commits`, credentials.token, {
-          message: `${plan.title}\n\nZuse review ${review.revision}`, tree: artifact.treeSha, parents: [plan.expectedHead ?? artifact.baseSha], author: identity, committer: identity,
+          message: `${plan.title}${plan.push && plan.body ? "\n\n" + plan.body : ""}\n\nZuse review ${review.revision}`, tree: artifact.treeSha, parents: [parent], author: identity, committer: identity,
         }, signal);
-        if (!sha(commit.sha) || commit.tree?.sha !== artifact.treeSha || commit.parents?.length !== 1 || commit.parents[0].sha !== (plan.expectedHead ?? artifact.baseSha)) throw new HttpError(502, "GitHub commit does not match the approved tree and parent.");
+        if (!sha(commit.sha) || commit.tree?.sha !== artifact.treeSha || commit.parents?.length !== 1 || commit.parents[0].sha !== parent) throw new HttpError(502, "GitHub commit does not match the approved tree and parent.");
         row.commit_sha = commit.sha;
         await save("UPDATE publications SET commit_sha=$2 WHERE id=$1", [id, commit.sha]);
       }
       const commit = await remote.client.rest(`/repos/${plan.destination}/git/commits/${row.commit_sha}`, credentials.token, undefined, signal);
-      if (commit.tree?.sha !== artifact.treeSha || commit.parents?.length !== 1 || commit.parents[0].sha !== (plan.expectedHead ?? artifact.baseSha)) throw new HttpError(409, "Recorded commit no longer matches the approved artifact.");
+      if (commit.tree?.sha !== artifact.treeSha || commit.parents?.length !== 1 || commit.parents[0].sha !== parent) throw new HttpError(409, "Recorded commit no longer matches the approved artifact.");
       credentials = await remote.writeAccess(row.owner_id, plan.destination, destination.id, plan.installationId, signal, true, plan.workflows);
       let current = await remote.branch(plan, credentials.token, signal);
       if (current !== row.commit_sha) {
@@ -160,8 +163,18 @@ export class PublishingWorker {
       }
       if (current !== row.commit_sha) throw new HttpError(502, "GitHub branch publication could not be confirmed.");
       await guard();
+      if (plan.push) {
+        await transaction(client, async () => {
+          const result = await client.query("UPDATE publications SET status='succeeded',ended_at=now(),lease_expires_at=NULL WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_expires_at>clock_timestamp() RETURNING id", [id, token]);
+          if (!result.rowCount) throw new Error("Publishing lease was lost before completion.");
+          await client.query("INSERT INTO publication_events(publication_id,type,payload) VALUES($1,'publish.succeeded',$2)", [id, { commitSha: row.commit_sha, repository: plan.destination, branch: plan.branch }]);
+        });
+        return;
+      }
       await client.query(`INSERT INTO publication_heads(session_id,destination,destination_id,branch,commit_sha) VALUES($1,$2,$3,$4,$5)
-        ON CONFLICT(session_id) DO UPDATE SET commit_sha=EXCLUDED.commit_sha`, [row.session_id, plan.destination, destination.id, plan.branch, row.commit_sha]);
+        ON CONFLICT(session_id) DO UPDATE SET commit_sha=EXCLUDED.commit_sha,branch=EXCLUDED.branch,
+        pr_number=CASE WHEN publication_heads.branch=EXCLUDED.branch THEN publication_heads.pr_number END,
+        pr_url=CASE WHEN publication_heads.branch=EXCLUDED.branch THEN publication_heads.pr_url END`, [row.session_id, plan.destination, destination.id, plan.branch, row.commit_sha]);
       await client.query("INSERT INTO publication_events(publication_id,type,payload) VALUES($1,'publish.branch',$2)", [id, { commitSha: row.commit_sha, repository: plan.destination, branch: plan.branch }]);
       const prToken = plan.mode === "direct" ? credentials.token : credentials.userToken;
       let pr = await findPR(); await guard();
