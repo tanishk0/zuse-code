@@ -159,10 +159,10 @@ export function createApp(service: SessionService, identities: ReadonlyMap<strin
   app.get<{ Params: { id: string } }>("/reviews/:id/patch", { schema: { params } }, async (request, reply) => reply
     .header("content-type", "text/x-patch; charset=utf-8").header("content-disposition", `attachment; filename="zuse-${request.params.id}.patch"`)
     .send(await service.reviews.patch(owner(request), request.params.id)));
-  app.post<{ Params: { id: string }; Body: { mode: "direct" | "fork"; installationId: number; forkName?: string; title: string; body?: string; draft?: boolean } }>("/reviews/:id/publish-plan", { schema: { params, body: {
+  app.post<{ Params: { id: string }; Body: { mode: "direct" | "fork"; installationId: number; forkName?: string; title: string; body?: string; draft?: boolean; push?: boolean } }>("/reviews/:id/publish-plan", { schema: { params, body: {
     type: "object", required: ["mode", "installationId", "title"], additionalProperties: false,
     properties: { mode: { type: "string", enum: ["direct", "fork"] }, installationId: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
-      draft: { type: "boolean" }, forkName: { type: "string", minLength: 1, maxLength: 100, pattern: "^[A-Za-z0-9_.-]+$" }, title: { type: "string", minLength: 1, maxLength: 200, pattern: "\\S" }, body: { type: "string", maxLength: 10000 } },
+      push: { type: "boolean" }, draft: { type: "boolean" }, forkName: { type: "string", minLength: 1, maxLength: 100, pattern: "^[A-Za-z0-9_.-]+$" }, title: { type: "string", minLength: 1, maxLength: 200, pattern: "\\S" }, body: { type: "string", maxLength: 10000 } },
   } } }, async (request, reply) => reply.code(201).send(await service.publishing.plan(owner(request), request.params.id, request.body)));
   app.get<{ Params: { id: string } }>("/publications/:id", { schema: { params } }, async (request) => service.publishing.get(owner(request), request.params.id));
   for (const operation of ["approve", "retry"] as const) app.post<{ Params: { id: string }; Body: { approvalHash: string; approveFork?: boolean } }>(`/publications/:id/${operation}`, { schema: { params, body: {
