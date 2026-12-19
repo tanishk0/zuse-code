@@ -228,6 +228,7 @@ export class SavedSession {
           this.workspaceDirty = false;
         } else {
           try {
+            await this.sandbox!.stopBackgroundJobs();
             // Freeze before saving so a waiting shell cannot outpace the checkpoint.
             if (this.options.cache && canPark(status)) await this.sandbox!.freeze();
             await this.checkpoint(`run ${status}`);

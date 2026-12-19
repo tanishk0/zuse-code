@@ -33,7 +33,7 @@ export class ShellSessions {
   // command finishes. Public IDs belong to running commands, never idle Bash.
   private terminals = new Set<Terminal>();
   private sessions = new Map<number, Terminal>();
-  get pids() { return [...this.terminals].map(job => job.idle ? "idle:" + job.id : String(job.id)); }
+  pids(endRun = false) { return [...this.terminals].map(job => endRun && job.idle ? "idle:" + job.id : String(job.id)); }
   get ids() { return [...this.sessions.keys()]; }
   get ready() { return [...this.terminals].some(job => job.idle); }
 

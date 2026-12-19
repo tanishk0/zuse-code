@@ -63,6 +63,7 @@ export class DockerSandbox {
   private poisoned = false;
   get unavailable() { return this.closed || this.poisoned; }
   private active = false;
+  private previewOrigin?: string;
   private browser?: Awaited<ReturnType<typeof startHelper>>;
   private shell = new ShellSessions();
   private proxy?: Awaited<ReturnType<typeof startEgress>>;
@@ -122,7 +123,15 @@ export class DockerSandbox {
     await transferArchive(sandbox.name, archive, "restore");
     return sandbox;
   }
-  get hasServices() { return Boolean(this.browser || this.shellIds.length); }
+  // Even an idle Bash may have children writing to the workspace.
+  get hasServices() { return Boolean(this.browser || this.shellReady || this.shellIds.length); }
+
+  async stopBackgroundJobs() {
+    if (!this.shellReady) return;
+    // Preserve Bash state for warm reuse, but sweep its background descendants.
+    try { await this.controlTools("kill", true); }
+    catch (error) { await this.disable(); throw error; }
+  }
   private constructor(readonly toolTimeoutMs: number, private readonly coding: boolean, sessionId?: string, executionToken?: string) {
     if (sessionId && !/^[0-9a-f-]{36}$/.test(sessionId)) throw new Error("Invalid sandbox session ID.");
     if (executionToken && !/^[0-9a-f-]{36}$/.test(executionToken)) throw new Error("Invalid execution token.");
@@ -210,8 +219,8 @@ export class DockerSandbox {
     }
   }
 
-  private controlTools(action: "kill" | "pause" | "resume" = "kill") {
-    const keep = [...this.shell.pids, ...(this.proxy ? [this.proxy.id] : []), ...(this.browser ? [this.browser.id] : [])];
+  private controlTools(action: "kill" | "pause" | "resume" = "kill", endRun = false) {
+    const keep = [...this.shell.pids(endRun), ...(this.proxy ? [this.proxy.id] : []), ...(this.browser ? [this.browser.id] : [])];
     // Use the full Docker lifecycle deadline. A timed-out docker exec can
     // still run inside the container, so never race it with another sweep.
     return dockerCommand(["exec", this.name, "node", "/opt/zuse-tools/cleanup.ts", action, ...keep.map(String)]);
@@ -220,6 +229,7 @@ export class DockerSandbox {
   private closeBrowser() {
     this.browser?.close();
     this.browser = undefined;
+    this.previewOrigin = undefined;
   }
 
   private async disable() {
@@ -283,7 +293,11 @@ export class DockerSandbox {
         }
         return this.checkOffline(command);
       }
-      if (this.browser && name === "browser_open") {
+      // A preview command runs under the browser helper. Navigating to another
+      // route must not kill that server and fall back to a static file server.
+      const preview = name === "browser_open" ? (payload as { args: { url: string; command?: string } }).args : undefined;
+      const origin = preview && URL.canParse(preview.url) ? new URL(preview.url).origin : undefined;
+      if (this.browser && preview && (preview.command || origin !== this.previewOrigin)) {
         this.closeBrowser();
         cleanup = this.controlTools();
         await cleanup;
@@ -291,8 +305,9 @@ export class DockerSandbox {
       }
       if (stopReason) throw new Error(stopReason);
       if (browsing) {
-        if (name === "browser_open") {
+        if (preview && !this.browser) {
           this.browser = await startHelper(this.name);
+          this.previewOrigin = origin;
           if (stopReason) throw new Error(stopReason);
         }
         if (!this.browser) throw new Error("Start the preview with browser_open first.");
@@ -380,7 +395,8 @@ export class DockerSandbox {
     return [...tools.map((factory): ToolDefinition => {
       const definition = factory("/workspace");
       return { name: definition.name, label: definition.label, description: definition.description,
-        parameters: definition.parameters, promptSnippet: definition.promptSnippet,
+        parameters: definition.parameters, prepareArguments: definition.prepareArguments,
+        promptSnippet: definition.promptSnippet,
         promptGuidelines: definition.promptGuidelines, executionMode: "sequential",
         execute: (id, args, signal, onUpdate) => this.request({ id, name: definition.name, args }, signal, onUpdate) };
     }), { name: "installDependencies", label: "Install npm dependencies",

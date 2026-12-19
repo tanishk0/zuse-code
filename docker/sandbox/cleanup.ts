@@ -5,8 +5,8 @@ const signal = action === "pause" ? "SIGSTOP" : action === "resume" ? "SIGCONT" 
 const main = Number(readFileSync("/proc/1/task/1/children", "utf8").split(" ")[0]);
 const managed = process.argv.slice(3);
 const keep = new Set(managed.filter(arg => !arg.startsWith("idle:")).map(Number));
-// An idle terminal owns only its helper and Bash. Any children left by
-// the completed command must still be swept, including background jobs.
+// At the run boundary idle: preserves the helper and Bash only. During
+// the run the caller passes a plain PID to keep the entire server tree.
 const idle = new Set(managed.filter(arg => arg.startsWith("idle:")).map(arg => Number(arg.slice(5))));
 for (let pass = 0; pass < 2; pass++) {
   const parents = new Map<number, number>();
