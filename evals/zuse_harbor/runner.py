@@ -28,7 +28,7 @@ SUITES = ROOT / "evals/configs"
 def positive_integer(value):
     parsed = int(value)
     if parsed < 1:
-        raise argparse.ArgumentTypeError("Batch size must be at least 1.")
+        raise argparse.ArgumentTypeError("Expected an integer of at least 1.")
     return parsed
 
 
@@ -94,6 +94,10 @@ def matches_source(manifest):
 
 
 def model_settings():
+    if not (ROOT / "node_modules/tsx").is_dir():
+        raise ValueError("Missing tsx. Run npm ci from the repository root, including dev dependencies.")
+    if not os.environ.get("ZUSE_MODEL", "").strip():
+        raise ValueError("Set ZUSE_MODEL in the repository .env or your environment.")
     code = "import { loadModelSettings } from './src/config.ts'; console.log(JSON.stringify(loadModelSettings()));"
     return json.loads(subprocess.check_output([shutil.which("node"), "--import", "tsx", "--input-type=module", "-e", code], cwd=ROOT))
 
@@ -153,7 +157,7 @@ async def new_run(args):
     if not 1 <= args.rpm < 40:
         raise ValueError("RPM must be 1–39; the NVIDIA key cap is 40. Default: 30.")
     model = model_settings() if args.agent == "zuse" else {"model": args.agent}
-    if args.agent == "zuse" and not os.environ.get("ZUSE_API_KEY"):
+    if args.agent == "zuse" and not os.environ.get("ZUSE_API_KEY", "").strip():
         raise ValueError("Set ZUSE_API_KEY before starting an evaluation.")
     runtime = prepare_runtime() if args.agent == "zuse" else None
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid4().hex[:8]
@@ -395,7 +399,7 @@ def main():
     run.add_argument("--batch-interval", type=interval_seconds, default=60,
                      help="Seconds to pause between batches (default: 60; 0 disables the pause).")
     run.add_argument("--baseline")
-    run.add_argument("--limit", type=int)
+    run.add_argument("--limit", type=positive_integer, help="Maximum tasks per benchmark source.")
     run.add_argument("--agent", choices=["zuse", "oracle", "nop"], default="zuse")
     commands.add_parser("report").add_argument("run_id")
     resume = commands.add_parser("resume")
@@ -412,9 +416,10 @@ def main():
         elif args.command == "check":
             print("Harbor", importlib.metadata.version("harbor"))
             print("Node", subprocess.check_output(["node", "--version"]).decode().strip())
-            subprocess.run(["docker", "info", "--format", "{{.OSType}}"], check=True)
+            require_docker()
+            print("Docker Linux engine ready")
             print("Model", json.dumps(model_settings()))
-            print("API key configured:", bool(os.environ.get("ZUSE_API_KEY")))
+            print("API key configured:", bool(os.environ.get("ZUSE_API_KEY", "").strip()))
         elif args.command == "report":
             path = validate_run_id(args.run_id)
             print_summary(generate(path), path)

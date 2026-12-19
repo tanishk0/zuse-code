@@ -70,6 +70,7 @@ if __name__ == "__main__":
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     env = {**os.environ, "ZUSE_API_KEY": "scripted-smoke-key", "ZUSE_MODEL": "scripted-smoke",
+           "ZUSE_EVAL_INTEGRATION_TEST": "1",
            "ZUSE_BASE_URL": f"http://127.0.0.1:{server.server_port}/v1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
     try:
         status = subprocess.run([sys.executable, "-m", "zuse_harbor", "run", "--suite", "timeout-smoke" if timeout_mode else "smoke", "--label", "scripted-timeout" if timeout_mode else "scripted-all-tools"],
@@ -79,6 +80,7 @@ if __name__ == "__main__":
         runs = sorted((ROOT / "evals/runs").glob("*/manifest.json"), key=lambda p: p.stat().st_mtime)
         run_dir = runs[-1].parent
         summary = json.loads((run_dir / "summary.json").read_text())
+        assert not summary["comparison_eligible"] and not summary["comparisons"]
         row = summary["tasks"][0]
         assert not (run_dir / "source").exists()
         assert not (run_dir / "runtime.tar.gz").exists()
