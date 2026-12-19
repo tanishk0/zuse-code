@@ -12,7 +12,7 @@ async function fixture(
     empty?: boolean;
     development?: boolean;
     issueNumber?: number;
-    draft?: { title: string; body: string };
+    draft?: { title: string; body: string; push?: boolean };
   } = {},
 ) {
   const session = {
@@ -75,7 +75,7 @@ async function fixture(
     {
       sequence: "2",
       type: "tool.started",
-      payload: { id: "tool1", name: "bash" },
+      payload: { id: "tool1", name: options.draft ? "preparePullRequest" : "bash", target: options.draft?.push ? "direct push" : undefined },
     },
     {
       sequence: "3",
@@ -240,9 +240,9 @@ async function fixture(
                 ? `tanis/${input.forkName}`
                 : "tanis/zuse-code",
             upstream: "tanis/zuse-code",
-            branch: `zuse/${sid}`,
+            branch: input.push ? "main" : `zuse/${sid}`,
             baseBranch: "main",
-            expectedHead: null,
+            expectedHead: input.push ? "f".repeat(40) : null,
             createFork: input.mode === "fork",
             workflows: false,
           },
@@ -253,7 +253,7 @@ async function fixture(
       else if (path === `/publications/${pubId}/approve`) {
         state.approvals.push(body());
         state.publications[0].status = "succeeded";
-        state.publications[0].pr_url =
+        if (!state.publications[0].plan.push) state.publications[0].pr_url =
           "https://github.com/tanis/zuse-code/pull/1";
         data = { publication_id: pubId };
       } else
@@ -343,6 +343,20 @@ test("a checked PR draft survives reload without carrying fork consent or approv
   expect(state.builds).toBe(1);
   expect(state.approvals).toHaveLength(0);
 });
+test("agent direct push requires explicit approval of the base branch", async ({ page }) => {
+  const state = await fixture(page, { draft: { title: "Fix inputs", body: "Parser changes", push: true } });
+  await page.goto("/chat/" + sid);
+  await page.getByRole("button", { name: "Review direct push" }).click();
+  await expect(page.getByLabel("Publish as")).toHaveValue("push");
+  await page.getByRole("button", { name: "Review push" }).click();
+  const approve = page.getByRole("button", { name: "Approve & push to main" });
+  await expect(approve).toBeVisible();
+  expect(state.approvals).toHaveLength(0);
+  await approve.click();
+  await expect.poll(() => state.approvals.length).toBe(1);
+  await expect(page.getByRole("link", { name: "Open PR" })).toHaveCount(0);
+});
+
 test("an agent draft opens inline on mobile and a newer checkpoint blocks approval", async ({ page }, info) => {
   const draft = { title: "Handle empty parser inputs", body: "Returns an empty string." };
   const state = await fixture(page, { draft });
@@ -975,7 +989,7 @@ test("review exports the exact patch and requires fork consent before approval",
   await expect(page.getByRole("link", { name: "Open PR" })).toBeVisible();
   await page.getByRole("button", { name: "Close review" }).click();
   await expect(page.getByRole("link", { name: "Open PR" })).toHaveCount(0);
-  await page.getByRole("button", { name: "Update PR" }).click();
+  await page.getByRole("button", { name: "Publish changes" }).click();
   await expect(page.getByLabel("Publish through")).toHaveValue("fork");
   await expect(page.getByLabel("Fork repository name")).toHaveValue("zuse-contribution");
   await expect(page.getByLabel("PR title")).toHaveValue("Parser fix");
@@ -1334,7 +1348,30 @@ test("chat shows the deployment model and keeps repository metadata out of the t
 });
 
 
-test("100 tool calls collapse into expandable categories with outputs and failures", async ({
+test("activity rows show targets, outcomes and expandable output", async ({ page }, info) => {
+  await fixture(page);
+  const events = [
+    ["read", "src/app/page.tsx"],
+    ["grep", "PrivacyBadge in src/"],
+    ["edit", "src/components/PrivacyBadge.tsx"],
+  ].flatMap(([name, target], index) => [
+    { sequence: String(index * 2 + 1), type: "tool.started", payload: { id: String(index), name, target } },
+    { sequence: String(index * 2 + 2), type: "tool.completed", payload: { id: String(index), name, isError: index === 2, text: "Result " + index } },
+  ]);
+  await page.route("**/runs/*/events?*", route => route.fulfill({ json: events }));
+  await page.goto("/chat/" + sid);
+  const rows = page.locator(".tool summary");
+  await expect(rows.locator(".tool-action")).toHaveText(["Reading", "Searching", "Editing"]);
+  await expect(rows.locator(".tool-target")).toHaveText(["src/app/page.tsx", "PrivacyBadge in src/", "src/components/PrivacyBadge.tsx"]);
+  await expect(rows.last().locator(".status-dot")).toHaveAttribute("aria-label", "Failed");
+  await page.screenshot({ path: info.outputPath("actions.png") });
+  await rows.last().click();
+  await expect(page.getByText("Result 2")).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 740 });
+  expect(await rows.evaluateAll(items => items.every(row => row.scrollWidth <= row.clientWidth))).toBe(true);
+});
+
+test("100 tool calls keep three recent actions and expandable earlier failures", async ({
   page,
 }) => {
   await fixture(page);
@@ -1352,20 +1389,21 @@ test("100 tool calls collapse into expandable categories with outputs and failur
     route.fulfill({ json: events }),
   );
   await page.goto("/chat/" + sid);
-  const line = page.locator(".activity-toggle");
-  await expect(line).toHaveCount(2);
-  await expect(line.first()).toContainText("99 steps");
-  await expect(line.last()).toContainText("1 failed");
-  await expect(page.locator(".tool")).toHaveCount(0);
-  await line.last().click();
-  await expect(page.locator(".tool")).toHaveCount(1);
-  await page.locator(".tool").locator("summary").click();
+  const history = page.locator(".activity-toggle");
+  await expect(history).toContainText("97 earlier steps");
+  await expect(history).toContainText("1 failed");
+  await expect(page.locator(".tool")).toHaveCount(3);
+  await history.click();
+  await expect(page.locator(".tool")).toHaveCount(100);
+  const failure = page.locator(".tool").nth(3);
+  await expect(failure.locator("summary")).toContainText("Editing");
+  await failure.locator("summary").click();
   await expect(page.getByText("Result 3", { exact: true })).toBeVisible();
-  await line.last().click();
-  await expect(page.locator(".tool")).toHaveCount(0);
+  await history.click();
+  await expect(page.locator(".tool")).toHaveCount(3);
 });
 
-test("live work shows reading, browser and editing groups with one animated status", async ({
+test("live work shows reading, browser and editing actions with one animated status", async ({
   page,
 }, info) => {
   await fixture(page, { running: true });
@@ -1398,9 +1436,9 @@ test("live work shows reading, browser and editing groups with one animated stat
   });
   await page.clock.install();
   await page.goto("/chat/" + sid);
-  const line = page.locator(".activity-toggle");
+  const line = page.locator(".tool summary");
   await expect(line).toHaveCount(3);
-  await expect(line).toContainText(["Reading", "Browser", "Editing"]);
+  await expect(line).toContainText(["Reading", "Opening", "Editing"]);
   const status = page.locator(".activity-status");
   const phrase = await status.innerText();
   await page.clock.fastForward(6000);
