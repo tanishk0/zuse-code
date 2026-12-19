@@ -109,6 +109,11 @@ test("a requested PR draft follows the reviewed checkpoint and cannot publish", 
     h.responses.push(res => reply(res));
     await h.settled(await h.service.start(h.owner, id, "Explain the guide."));
     assert.equal((await h.service.reviews.create(h.owner, id)).draft, undefined);
+    const push = { ...draft, push: true };
+    h.responses.push(res => reply(res, [{ name: "preparePullRequest", args: push }]), res => reply(res));
+    await h.settled(await h.service.start(h.owner, id, "Prepare a direct push to the base branch."));
+    assert.deepEqual((await h.service.reviews.create(h.owner, id)).draft, push);
+    assert.deepEqual(await h.service.publishing.list(h.owner, id), []);
   } finally { await h.close(); await fixture.close(); }
 });
 

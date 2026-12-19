@@ -12,19 +12,20 @@ import type { RepositorySource } from "../github/repositories.js";
 // committed conversation branch. Destination and approval stay user-controlled.
 export function pullRequestDraft(source: RepositorySource, existingURL?: string): ToolDefinition {
   return {
-    name: "preparePullRequest", label: "Draft pull request", executionMode: "sequential",
-    description: `Draft a pull request for ${source.fullName} from ${source.taskBranch} into ${source.baseBranch}.` +
-      (existingURL ? ` This session updates ${existingURL}.` : "") +
-      " When the user asks to create or update a PR, inspect the cumulative changes and checks first. Call this last with a concise title and Markdown description. Never include credentials. The user reviews and approves in chat.",
+    name: "preparePullRequest", label: "Prepare GitHub changes", executionMode: "sequential",
+    description: `Prepare a PR into ${source.fullName} branch ${source.baseBranch}, or set push=true only when the user explicitly requests a direct push to that base branch.` +
+      (existingURL ? ` Previous PR: ${existingURL}. Open PRs are updated and closed PRs get a new branch.` : "") +
+      " When the user requests publication, inspect the cumulative changes and checks first. Call this last with a concise title and Markdown description. Never include credentials. The user reviews and approves in chat.",
     parameters: Type.Object({
+      push: Type.Optional(Type.Boolean({ description: "Propose pushing directly to the base branch without a PR. Requires separate user approval." })),
       title: Type.String({ minLength: 1, maxLength: 200, pattern: "\\S" }),
       body: Type.String({ minLength: 1, maxLength: 10000, pattern: "\\S" }),
     }, { additionalProperties: false }),
     execute: async (_id, args, signal) => {
       signal?.throwIfAborted();
-      const { title, body } = args as { title: string; body: string };
-      return { content: [{ type: "text", text: "Draft prepared. After this run, the user can review the saved changes and approve the PR in this chat. Nothing has been pushed or published." }],
-        details: { draft: { title, body } } };
+      const { title, body, push } = args as { title: string; body: string; push?: boolean };
+      return { content: [{ type: "text", text: push ? `Direct push to ${source.baseBranch} prepared. Ask the user to review and approve in chat. Nothing has been pushed.` : "Draft prepared. After this run, the user can review the saved changes and approve the PR in this chat. Nothing has been pushed or published." }],
+        details: { draft: { title, body, ...(push && { push: true }) } } };
     },
   };
 }
