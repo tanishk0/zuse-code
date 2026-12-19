@@ -61,6 +61,7 @@ export function ReviewPanel({
         previous?.installationId ?? session.repository?.installationId ?? "",
       ),
     );
+  const [push, setPush] = useState(false);
   const [mode, setMode] = useState(previous?.mode ?? "direct"),
     [forkName, setForkName] = useState(
       (previous?.destination ?? session.repository?.fullName)?.split("/")[1] ??
@@ -88,7 +89,8 @@ export function ReviewPanel({
       const latest = publications[0];
       const saved = latest?.review_id === value.id ? latest.plan : undefined;
       const draft = saved ?? value.draft ?? previous;
-      const target = saved ?? previous;
+      setPush(draft?.push === true);
+      const target = saved?.push ? previous : (saved ?? previous);
       if (target) {
         setMode(target.mode);
         setInstallation(String(target.installationId));
@@ -235,14 +237,21 @@ export function ReviewPanel({
         <div>
           <strong>
             {preparing
-              ? previous
-                ? "Update pull request"
-                : "Create pull request"
+              ? push
+                ? "Push to base branch"
+                : previous
+                  ? "Publish pull request"
+                  : "Create pull request"
               : "Review changes"}
           </strong>
           {source && (
             <p className="muted small mono">
-              {source.fullName} · {source.baseBranch} ← {source.taskBranch}
+              {source.fullName} · {source.baseBranch}
+              {!push &&
+                " ← " +
+                  (currentPlan?.plan.branch ??
+                    previous?.branch ??
+                    source.taskBranch)}
             </p>
           )}
         </div>
@@ -357,7 +366,7 @@ export function ReviewPanel({
                 }}
               >
                 {publications.some((p) => p.pr_url)
-                  ? "Prepare PR update"
+                  ? "Prepare GitHub changes"
                   : "Prepare pull request"}
               </button>
             )}
@@ -381,10 +390,12 @@ export function ReviewPanel({
                         `/reviews/${review.id}/publish-plan`,
                         "POST",
                         {
-                          mode,
-                          ...(!previous && settings.draftPR && { draft: true }),
+                          mode: push ? "direct" : mode,
+                          ...(push
+                            ? { push: true }
+                            : settings.draftPR && { draft: true }),
                           installationId: Number(installation),
-                          ...(mode === "fork" ? { forkName } : {}),
+                          ...(!push && mode === "fork" ? { forkName } : {}),
                           title,
                           body,
                         },
@@ -394,14 +405,29 @@ export function ReviewPanel({
                   });
                 }}
               >
+                <label>
+                  Publish as
+                  <select
+                    value={push ? "push" : "pr"}
+                    onChange={(e) => setPush(e.target.value === "push")}
+                  >
+                    <option value="pr">Pull request</option>
+                    <option value="push">
+                      Direct push to {source?.baseBranch}
+                    </option>
+                  </select>
+                </label>
                 <div className="publish-target">
                   <label>
                     Publish through
                     <select
-                      value={mode}
-                      disabled={!!previous}
+                      value={push ? "push" : mode}
+                      disabled={push || !!previous}
                       onChange={(e) => setMode(e.target.value)}
                     >
+                      {push && (
+                        <option value="push">Repository base branch</option>
+                      )}
                       <option value="direct">Repository task branch</option>
                       <option value="fork">My fork</option>
                     </select>
@@ -430,7 +456,7 @@ export function ReviewPanel({
                     </a>
                   </p>
                 )}
-                {mode === "fork" && (
+                {!push && mode === "fork" && (
                   <label>
                     Fork repository name
                     <input
@@ -444,7 +470,7 @@ export function ReviewPanel({
                   </label>
                 )}
                 <label>
-                  PR title
+                  {push ? "Commit title" : "PR title"}
                   <input
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
@@ -453,7 +479,7 @@ export function ReviewPanel({
                   />
                 </label>
                 <label>
-                  Description
+                  {push ? "Commit description" : "Description"}
                   <textarea
                     rows={4}
                     value={body}
@@ -474,7 +500,7 @@ export function ReviewPanel({
                       !installations.length
                     }
                   >
-                    Review PR
+                    {push ? "Review push" : "Review PR"}
                   </button>
                   <button
                     type="button"
@@ -490,18 +516,18 @@ export function ReviewPanel({
               <div className="approval" aria-label="Publishing approval">
                 <h3>Confirm GitHub changes</h3>
                 <p className="muted small">
-                  This pushes all reviewed changes to the task branch and{" "}
-                  {previous
-                    ? "updates the existing"
-                    : currentPlan.plan.draft
-                      ? "opens a draft"
-                      : "opens a"}{" "}
-                  pull request.
+                  {currentPlan.plan.push
+                    ? "This commits the reviewed changes directly to the base branch without a pull request."
+                    : currentPlan.plan.expectedHead
+                      ? "This updates the open pull request."
+                      : currentPlan.plan.draft
+                        ? "This opens a new draft pull request."
+                        : "This opens a new pull request."}
                 </p>
                 <dl>
                   <dt>Destination</dt>
                   <dd>{currentPlan.plan.destination}</dd>
-                  <dt>Task branch</dt>
+                  <dt>{currentPlan.plan.push ? "Push to" : "Task branch"}</dt>
                   <dd className="mono">{currentPlan.plan.branch}</dd>
                   <dt>Base</dt>
                   <dd>
@@ -512,11 +538,15 @@ export function ReviewPanel({
                     {currentPlan.plan.expectedHead?.slice(0, 12) ??
                       "New task branch"}
                   </dd>
-                  <dt>PR title</dt>
+                  <dt>{currentPlan.plan.push ? "Commit title" : "PR title"}</dt>
                   <dd>{currentPlan.plan.title}</dd>
                 </dl>
                 <details>
-                  <summary>PR description</summary>
+                  <summary>
+                    {currentPlan.plan.push
+                      ? "Commit description"
+                      : "PR description"}
+                  </summary>
                   <pre>{currentPlan.plan.body}</pre>
                 </details>
                 {currentPlan.plan.workflows && (
@@ -562,9 +592,11 @@ export function ReviewPanel({
                     }}
                   >
                     Approve &{" "}
-                    {publications.some((p) => p.pr_url)
-                      ? "update PR"
-                      : "create PR"}
+                    {currentPlan.plan.push
+                      ? "push to " + currentPlan.plan.branch
+                      : currentPlan.plan.expectedHead
+                        ? "update PR"
+                        : "create PR"}
                   </button>
                   <button
                     className="quiet"
@@ -597,7 +629,9 @@ export function ReviewPanel({
                       className={`status-dot ${publication.status === "succeeded" ? "completed" : publication.status}`}
                     />
                     {publication.status === "succeeded"
-                      ? "Published"
+                      ? publication.plan.push
+                        ? "Pushed to " + publication.plan.branch
+                        : "Published"
                       : publication.status}
                   </span>
                   {publication.pr_url && publication.id === published?.id && (
@@ -614,30 +648,48 @@ export function ReviewPanel({
                 {publication.error && (
                   <p className="notice error">{publication.error}</p>
                 )}
-                {publication.status === "failed" && (
-                  <button
-                    className="quiet"
-                    disabled={!!busy || publishing}
-                    onClick={() => {
-                      void action(
-                        "Retrying approved publication…",
-                        async () => {
-                          await api(
-                            `/publications/${publication.id}/retry`,
-                            "POST",
-                            {
-                              approvalHash: publication.approval_hash,
-                              approveFork: publication.plan.createFork,
-                            },
-                          );
-                          refreshed();
-                        },
-                      );
-                    }}
-                  >
-                    Retry approved revision
-                  </button>
-                )}
+                {publication.status === "failed" &&
+                  (/pull request.*closed|prepare a new plan|remote .*branch changed/i.test(
+                    publication.error ?? "",
+                  ) ? (
+                    <button
+                      className="quiet"
+                      disabled={
+                        disabled || !!busy || publishing || !!stale || noChanges
+                      }
+                      onClick={() => {
+                        setPlan(undefined);
+                        setConsent(false);
+                        setPreparing(true);
+                        panel.current?.scrollTo(0, 0);
+                      }}
+                    >
+                      Prepare new plan
+                    </button>
+                  ) : (
+                    <button
+                      className="quiet"
+                      disabled={!!busy || publishing}
+                      onClick={() => {
+                        void action(
+                          "Retrying approved publication…",
+                          async () => {
+                            await api(
+                              `/publications/${publication.id}/retry`,
+                              "POST",
+                              {
+                                approvalHash: publication.approval_hash,
+                                approveFork: publication.plan.createFork,
+                              },
+                            );
+                            refreshed();
+                          },
+                        );
+                      }}
+                    >
+                      Retry approved revision
+                    </button>
+                  ))}
               </div>
             ))}
           </div>

@@ -42,6 +42,7 @@ export interface Activity {
     text?: string;
     id?: string;
     name?: string;
+    target?: string;
     isError?: boolean;
     status?: string;
     error?: string;
@@ -73,7 +74,7 @@ export interface Repo {
   canPush: boolean;
 }
 export interface Review {
-  draft?: { title: string; body: string };
+  draft?: { title: string; body: string; push?: boolean };
   id: string;
   checkpoint_id: string;
   revision: string;
@@ -101,6 +102,8 @@ export interface Publication {
   error?: string;
   pr_url?: string;
   plan: {
+    push?: boolean;
+    previousHead?: string;
     draft?: boolean;
     mode: string;
     destination: string;
