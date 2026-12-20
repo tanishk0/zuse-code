@@ -313,13 +313,37 @@ test("GitHub issue selection starts a fix without a typed prompt", async ({ page
   expect(state.creates[0]).toMatchObject({ repository: { issueNumber: 42 } });
   await expect.poll(() => state.runs[0]?.instruction).toMatch(/Fix GitHub issue #42.*\n\nParser fails on empty input/);
 });
-test("a linked issue appears in the editable PR draft without leaving chat", async ({ page }) => {
+test("a linked issue opens in a resizable PR pane alongside usable chat", async ({ page }, info) => {
   const state = await fixture(page, { issueNumber: 42 });
   await page.goto(`/chat/${sid}`);
   await page.getByLabel("Message Zuse").fill("Follow-up");
   await page.getByRole("button", { name: "Create PR" }).click();
   await expect(page.getByLabel("Description")).toHaveValue(/Fixes #42$/);
+  const review = page.getByRole("complementary", { name: "Review changes" });
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const chat = (await page.getByRole("main").boundingBox())!;
+  const pane = (await review.boundingBox())!;
+  expect(pane.x).toBeCloseTo(chat.x + chat.width, 0);
+  expect(pane.height).toBe(chat.height);
+  await page.screenshot({ path: info.outputPath("split-pr.png") });
+  const divider = page.getByRole("separator", { name: "Resize chat and review" });
+  await divider.press("ArrowLeft");
+  expect((await review.boundingBox())!.width).toBeGreaterThan(pane.width);
+  await page.mouse.move((await review.boundingBox())!.x, 300);
+  await page.mouse.down();
+  await page.mouse.move(pane.x + 75, 300);
+  await page.mouse.up();
+  expect((await review.boundingBox())!.width).toBeLessThan(pane.width);
   await expect(page.getByLabel("Message Zuse")).toHaveValue("Follow-up");
+  await page.getByLabel("Message Zuse").fill("Updated while reviewing");
+  await review.getByLabel("PR title").fill("Edited title");
+  await page.getByRole("button", { name: "Review", exact: true }).click();
+  await expect(review.getByLabel("Code diff")).toBeVisible();
+  await page.getByRole("button", { name: "Create PR" }).click();
+  await expect(review.getByLabel("PR title")).toHaveValue("Edited title");
+  await page.keyboard.press("Escape");
+  await expect(review).toHaveCount(0);
+  await expect(page.getByLabel("Message Zuse")).toHaveValue("Updated while reviewing");
   await expect(page).toHaveURL(`/chat/${sid}`);
   expect(state.builds).toBe(1);
   expect(state.publications).toHaveLength(0);
@@ -1309,7 +1333,7 @@ test("workspace settings preserve text drafts and include draft status in PR app
   );
   expect(state.approvals).toHaveLength(0);
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByLabel("Review changes")).toHaveCount(0);
   await expect(page.getByText("Changed files · 1")).toBeVisible();
 });
 
