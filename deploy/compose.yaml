@@ -1,0 +1,27 @@
+# Overlay for a dedicated VM. Requires Docker Compose 2.24.4+ (!override).
+services:
+  postgres:
+    ports: !override ["127.0.0.1:25432:5432"]
+    environment:
+      POSTGRES_PASSWORD: ${ZUSE_DB_PASSWORD:?missing database password}
+  redis:
+    ports: !override ["127.0.0.1:26379:6379"]
+    environment:
+      REDISCLI_AUTH: ${ZUSE_REDIS_PASSWORD:?missing Redis password}
+    command:
+      - sh
+      - -ec
+      - |
+        umask 077
+        printf 'requirepass %s\n' "$$REDISCLI_AUTH" > /tmp/zuse-redis.new
+        chown redis:redis /tmp/zuse-redis.new
+        mv -f /tmp/zuse-redis.new /tmp/zuse-redis.conf
+        exec docker-entrypoint.sh redis-server /tmp/zuse-redis.conf --appendonly yes --appendfsync everysec --maxmemory-policy noeviction
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -qx PONG"]
+  object-storage:
+    ports: !override ["127.0.0.1:29000:9000"]
+    environment:
+      RUSTFS_ACCESS_KEY: ${ZUSE_S3_ACCESS_KEY_ID:?missing storage ID}
+      RUSTFS_SECRET_KEY: ${ZUSE_S3_SECRET_ACCESS_KEY:?missing storage key}
+      RUSTFS_CONSOLE_ENABLE: "false"

@@ -1,0 +1,18 @@
+[Unit]
+Description=Zuse %i
+Requires=zuse.service
+After=zuse.service
+PartOf=zuse.service
+StartLimitIntervalSec=0
+
+[Service]
+User=zuse
+SupplementaryGroups=docker
+WorkingDirectory=/opt/zuse
+UMask=0077
+ExecStart=/usr/bin/node deploy/host.mjs %i
+Restart=always
+RestartSec=5
+TimeoutStopSec=90
+NoNewPrivileges=yes
+PrivateTmp=yes

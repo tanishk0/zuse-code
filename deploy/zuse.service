@@ -1,0 +1,22 @@
+[Unit]
+Description=Zuse infrastructure and database initialization
+Requires=docker.service
+After=docker.service
+Wants=zuse@api.service zuse@worker.service
+StartLimitIntervalSec=600
+StartLimitBurst=4
+
+[Service]
+Type=oneshot
+User=zuse
+SupplementaryGroups=docker
+WorkingDirectory=/opt/zuse
+UMask=0077
+ExecStart=/usr/bin/node deploy/host.mjs prepare
+RemainAfterExit=yes
+TimeoutStartSec=300
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target
