@@ -21,7 +21,7 @@ assets are served by Fastify. Existing `/chat/:id` URLs remain supported.
 ## Organization
 
 ```text
-public/brand/       Original SVG wordmark, icon, and favicon
+src/assets/         Original SVG wordmark, icon, and favicon
 src/
   app/             Application composition, navigation, session list polling
   components/      Shared brand, icons, dialog, Markdown, and layout
