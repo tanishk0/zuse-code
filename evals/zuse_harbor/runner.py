@@ -20,6 +20,7 @@ from filelock import FileLock
 
 from .report import classify, generate, read_json, display_time, display_number, task_name
 from .runtime import ROOT, CACHE, prepare_runtime, sha256
+from .observability import DATASETS, check_connection, create_tracker
 
 RUNS = ROOT / "evals/runs"
 SUITES = ROOT / "evals/configs"
@@ -224,6 +225,10 @@ async def new_run(args):
             task_name = task_config.get_task_id().get_name().split("/")[-1]
             target = run_dir / "tasks" / name / task_name
             shutil.copytree(fetched.path, target)
+            version = None
+            if benchmark.get("adapter") == "swebench-lite":
+                from .swebench_lite import pin_pytest_verifier
+                version = pin_pytest_verifier(target)
             # Task trees remain on the controller; Harbor only builds environment/ and uploads tests after rollout.
             if (target / "environment" / "solution").exists() or (target / "environment" / "tests").exists():
                 raise ValueError(f"Refusing task with hidden assets in image build context: {task_name}")
@@ -231,6 +236,8 @@ async def new_run(args):
             identities.append({"name": task_name, "origin": task_config.model_dump(mode="json"),
                 "source_digest": digest_tree(target), "resolved_git_commit": fetched.resolved_git_commit_id,
                 "package_content_hash": fetched.content_hash})
+            if version:
+                identities[-1]["verifier_pytest_version"] = version
             row = curated_rows.get(f"{name}/{task_name}")
             if row:
                 identities[-1].update({key: row[key] for key in ("title", "category", "split")})
@@ -342,6 +349,7 @@ async def execute_run(run_dir, *, retry_failed=False, limit=None):
     retries = failed_trials(run_dir, manifest["benchmarks"], limit) if retry_failed else []
     if retry_failed:
         print(f"Retrying {len(retries)} infrastructure failures in {run_dir.name}.", flush=True)
+    tracker = await create_tracker(manifest)
     try:
         for benchmark in manifest["benchmarks"]:
             job_dir = run_dir / "harbor" / benchmark["name"]
@@ -375,10 +383,14 @@ async def execute_run(run_dir, *, retry_failed=False, limit=None):
                     job._remaining_trial_configs = pending
                 if pacer:
                     job.on_trial_started(pacer.before_trial)
+                if tracker and benchmark["name"] in DATASETS:
+                    await tracker.attach(job, job_dir, benchmark)
                 await job.run()
     finally:
         summary = generate(run_dir)
         print_summary(summary, run_dir)
+        if tracker:
+            await tracker.flush()
 
 
 def main():
@@ -420,6 +432,7 @@ def main():
             print("Docker Linux engine ready")
             print("Model", json.dumps(model_settings()))
             print("API key configured:", bool(os.environ.get("ZUSE_API_KEY", "").strip()))
+            asyncio.run(check_connection())
         elif args.command == "report":
             path = validate_run_id(args.run_id)
             print_summary(generate(path), path)

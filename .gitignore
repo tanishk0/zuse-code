@@ -5,6 +5,7 @@ dist/
 .env.*
 !.env.example
 .zuse/
+ZUSE.md
 *.log
 web/dist/
 test-results/

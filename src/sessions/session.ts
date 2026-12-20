@@ -9,6 +9,8 @@ import { redact, type AgentEvent, type RunStatus } from "../events.js";
 import type { SandboxCache } from "../sandbox/cache.js";
 import { dockerCommand } from "../sandbox/process.js";
 import { DockerSandbox } from "../sandbox/docker.js";
+import { sandboxScan } from "../context/project.js";
+import type { Notes } from "../context/memory.js";
 import type { ShellGateway } from "../sandbox/shell.js";
 import type { HistoryEntry, SessionPersistence } from "./store.js";
 
@@ -17,6 +19,7 @@ export function canPark(status: RunStatus) {
 }
 
 export interface SessionOptions {
+  shared?: Notes;
   gateway?: ShellGateway;
   store: SessionPersistence;
   cache?: SandboxCache;
@@ -179,7 +182,7 @@ export class SavedSession {
       const trusted = [...this.options.trustedTools ?? []];
       if (this.options.delegation) trusted.push(delegateTool(this.config, this.store.directory, tools, this.options.delegation));
       this.agent = await createMinimalAgent(this.config, this.store.directory,
-        { tools, toolWorkspace: "/workspace" }, {
+        { tools, toolWorkspace: "/workspace", shared: this.options.shared, scan: sandboxScan(() => this.sandbox!.name) }, {
           manager: this.manager,
           onHistory: () => this.saveRunHistory(),
         }, this.options.modelStream, { tools: trusted, shouldPause: this.options.shouldPause });
@@ -192,7 +195,7 @@ export class SavedSession {
       // A server or interactive command may have written since the previous save.
       if (this.sandbox.hasServices) this.workspaceDirty = true;
       if (!this.workspaceDirty && leaf === this.checkpointLeaf) return;
-      await this.store.commit(this.pendingEntries(), reason, path => this.sandbox!.checkpoint(path), this.workspaceDirty);
+      await this.store.commit(this.pendingEntries(), reason, path => this.sandbox!.checkpoint(path), this.workspaceDirty, this.agent?.notesHead());
       this.workspaceDirty = false;
       this.savedLeaf = this.checkpointLeaf = leaf;
       this.checkpointFailed = false;

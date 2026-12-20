@@ -91,6 +91,35 @@ async function harness(web?: WebService, fixture?: Awaited<ReturnType<typeof rev
   };
 }
 
+test("context shares only project notes from active same-owner checkpoints", { timeout: 110000 }, async () => {
+  const h = await harness();
+  try {
+    const first = await h.session(), second = await h.session();
+    const original = (await h.repository.session(first, h.owner)).checkpoint_id;
+    await h.worker();
+    h.responses.push(res => reply(res, [{ name: "updateTask", args: {
+      constraints: "private-task-721", remember: { topic: "conventions", note: "use-test-script-721" },
+    } }]), res => reply(res));
+    const run = await h.settled(await h.service.start(h.owner, first, "Record conventions"));
+    assert.equal(run.status, "completed", run.error);
+    assert.match(JSON.stringify(h.requests[1]), /private-task-721/);
+    h.responses.push(res => reply(res));
+    const next = await h.settled(await h.service.start(h.owner, second, "Inspect conventions"));
+    assert.equal(next.status, "completed", next.error);
+    assert.match(JSON.stringify(h.requests[2]), /use-test-script-721/);
+    assert.doesNotMatch(JSON.stringify(h.requests[2]), /private-task-721/);
+    const store = await PostgresSessionStore.open(h.repository, h.objects, second, h.owner);
+    try {
+      await store.client.query("UPDATE sessions SET workspace_ref='another' WHERE id=$1", [first]);
+      assert.deepEqual(await store.projectNotes(), {});
+      await store.client.query("UPDATE sessions SET workspace_ref='fixture',owner_id=$2 WHERE id=$1", [first, h.other]);
+      assert.deepEqual(await store.projectNotes(), {});
+      await store.client.query("UPDATE sessions SET owner_id=$2,checkpoint_id=$3 WHERE id=$1", [first, h.owner, original]);
+      assert.deepEqual(await store.projectNotes(), {});
+    } finally { await store.close(); }
+  } finally { await h.close(); }
+});
+
 test("a requested PR draft follows the reviewed checkpoint and cannot publish", { timeout: 110000 }, async () => {
   const fixture = await reviewFixture();
   const h = await harness(undefined, fixture);

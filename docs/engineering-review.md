@@ -62,7 +62,7 @@ The [request hook](../src/api/app.ts#L24) checks origin on cookie-authenticated 
 
 The [V1 isolation requirement](../spec.md#L93) remains open. Keep this deployment private. Document how untrusted repository code is separated from worker credentials, other workspaces and network-enabled provisioning. Require independent isolation review and repeatable boundary tests before public use. Define retention for checkpoints, abandoned uploads, conversation records and backups. Resolve or explicitly assess dependency findings using a fresh audit of both lockfiles. The README count is historical. This review did not validate a public deployment or establish a current vulnerability count.
 
-## Proposed roadmap after Phase 10
+## Proposed roadmap
 
 Milestone 1 is complete on a Windows host with working Git Bash. The remaining rows are proposed work.
 

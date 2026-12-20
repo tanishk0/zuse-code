@@ -1,6 +1,29 @@
 # Agent evals
 
-Harbor runs each task in Docker, enforces time limits and grades the result. By default, Zuse runs **six development tasks** from the 60-task [Zuse Eval v1 catalog](catalog/README.md).
+## Live Langfuse comparison
+
+Start Docker and the local Langfuse stack, then run this from the Zuse root. Each invocation creates a fresh run of **90 tasks** with real model requests, 30 RPM, ten tasks per batch and five minutes between batches. Zuse records the current prompt version and assigns a unique run ID automatically.
+
+```powershell
+npm run eval
+```
+
+The optional `npm run eval -- check` makes no model calls and should show 30/30 matching IDs for each dataset. Use Langfuse **Tracing** for in-progress activity and **Dashboards → 05 · Live vs baseline** for completed attempts. Select a time window covering just this run or filter by session ID (the run folder name) to avoid pooling runs. In **Experiments**, compare versions within each dataset. The live environment is `zuse-live`. The historical offline HTML snapshot remains unchanged.
+
+The controller reads its own gitignored `.env.langfuse` in the repo root. For another machine, supply the three connection settings together, either in that file or via the environment. Use the project keys from the local Langfuse instance, never the login password. Set `ZUSE_LANGFUSE_ENABLED=0` to turn logging off.
+
+```dotenv
+LANGFUSE_BASE_URL=http://127.0.0.1:3210
+LANGFUSE_PUBLIC_KEY=pk-lf-...
+LANGFUSE_SECRET_KEY=sk-lf-...
+ZUSE_LANGFUSE_BASELINE=20261219T075116Z-4fa6c786
+```
+
+This integration expects the three datasets seeded by the sibling project's importer. The baseline setting names a folder under `evals/runs`. The controller prefers `combined-results.json` (the 88 original tasks plus the two corrected reruns) and falls back to `summary.json`. Retain the original trial logs to detect the pytest installer error. The two corrected pytest verifier pins apply to newly frozen task copies only. Resolution changes and resource deltas use identical task checksums with usable scores on both sides. The known Astropy and pytest-11148 baseline verifier failures are excluded. Token, time and request deltas are new minus old. This comparison is separate from Harbor's `--baseline` whole-run compatibility checks.
+
+The Langfuse Python SDK exports completed model calls and tool events in short batches, with final scores after grading. It sends identifiers, version metadata, timing, counters, status and check counts. Prompts, reasoning, tool arguments, file contents, terminal output and raw exceptions stay out of telemetry. Scripted tests and control agents skip export. A failed connection or missing dataset does not stop Harbor. Logs on disk remain authoritative and resume only emits new attempts. There is no automatic backfill for an outage.
+
+Harbor runs each task in Docker, enforces time limits and grades the result. For a smaller check, `npm run eval -- run` selects six development tasks from the 60-task [Zuse Eval v1 catalog](catalog/README.md).
 
 ## First run without an API key
 
@@ -31,7 +54,7 @@ Confirm the Linux engine is ready, the model is correct and `API key configured:
 # Two tasks total. --limit applies separately to HumanEvalFix and QuixBugs.
 npm run eval -- run --limit 1 --label two-task-check
 
-# Default six tasks, three per source.
+# Six development tasks, three per source.
 npm run eval -- run --label first-check
 
 # All 60 curated tasks, including 10 held out for release checks.
@@ -56,7 +79,7 @@ Keep the `--` after `eval` so npm forwards the flags. Run one experiment at a ti
 
 ```powershell
 # Run all 90 tasks in 9 batches of 10 with a five-minute pause between batches.
-npm run eval -- run --suite zuse-extended-v1 --batch-size 10 --batch-interval 300
+npm run eval
 ```
 
 The suite includes 60 function repairs and 30 SWE-bench Lite repository tasks. Tasks run one at a time with a shared **30 RPM** limit. Failed tasks count toward the batch size. The runner skips the pause after the last batch and starts a fresh batch on resume.

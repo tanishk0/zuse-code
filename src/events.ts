@@ -33,7 +33,8 @@ export function toolTarget(name: string, input: unknown): string | undefined {
   };
   const path = field("path").replace(/^(?:\/workspace\/|\.\/)/, "");
   switch (name) {
-    case "read": case "write": case "edit": case "ls": case "downloadAsset":
+    case "downloadAsset": return field("file") || path || undefined;
+    case "read": case "write": case "edit": case "ls":
       return path || undefined;
     case "grep": case "find":
       return [field("pattern"), path && path !== "." ? path : ""].filter(Boolean).join(" in ") || undefined;

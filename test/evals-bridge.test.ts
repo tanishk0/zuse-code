@@ -51,7 +51,7 @@ async function bridge(reply: (attempt: number, response: ServerResponse) => void
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
   try {
     child.stdin.write(JSON.stringify({ instruction: "Say ready.", cwd: "/workspace", logs: directory,
-      limiter: join(directory, "provider.json"), rpm: 30 }) + "\n");
+      limiter: join(directory, "provider.json"), rpm: 30, trace: true }) + "\n");
     const [code] = await once(child, "close");
     assert.equal(code, 0, stderr);
     const result = messages.find((message) => message.type === "finished")?.result;
@@ -108,7 +108,7 @@ test("eval bridge retries a rejected request without adding an agent turn", { ti
   assert.equal(result.status, "completed");
   const first = requests[0] as { tools: { function: { name: string } }[] };
   assert.deepEqual(first.tools.map(t => t.function.name).sort(),
-    ["edit", "exec_command", "find", "grep", "ls", "read", "write", "write_stdin"]);
+    ["edit", "exec_command", "find", "grep", "ls", "read", "readOutput", "updateTask", "write", "write_stdin"]);
   assert.equal(result.failureClass, undefined);
   assert.equal(result.llmCalls, 3);
   assert.equal(result.httpRetries, 1);
@@ -118,6 +118,10 @@ test("eval bridge retries a rejected request without adding an agent turn", { ti
   assert.ok(result.rateLimitWaitMs >= 40);
   assert.deepEqual(requests[1], requests[2]);
   assert.deepEqual(tools, ["read"]);
+  assert.equal(messages.filter(m => m.type === "generation.started").length, 2);
+  assert.deepEqual(messages.filter(m => m.type === "generation.ended"), Array(2).fill({
+    type: "generation.ended", error: false, usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 }
+  }));
   assert.equal(messages.filter((message) => message.type === "provider_status").length, 1);
 });
 

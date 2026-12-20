@@ -19,10 +19,11 @@ function toolDiagnostics(events: AgentEvent[], config: AgentConfig) {
     ? [`${event.name}: ${redact(event.text, config.apiKey).slice(-500)}`] : []).join("\n");
 }
 
-function respond(response: ServerResponse, text: string) {
+function respond(response: ServerResponse, text: string, tokens?: number) {
   response.writeHead(200, { "content-type": "text/event-stream" });
   response.end(`data: ${JSON.stringify({
     id: "reply", object: "chat.completion.chunk", created: 1, model: "fixture-model",
+    ...(tokens && { usage: { prompt_tokens: tokens, completion_tokens: 10, total_tokens: tokens + 10 } }),
     choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: "stop" }],
   })}\n\ndata: [DONE]\n\n`);
 }
@@ -74,6 +75,33 @@ async function harness(reply: (body: RequestBody, response: ServerResponse) => v
     if (handlerError) throw handlerError;
   } };
 }
+
+test("Pi compaction retains task state independently of the generated summary", { timeout: 30000 }, async () => {
+  let step = 0;
+  const h = await harness((body, response) => {
+    if (JSON.stringify(body.messages).includes("summarization assistant")) return respond(response, "summary-marker-95");
+    if (step++ === 0) return callTool(response, "updateTask", { constraints: "retain-95" });
+    respond(response, "Finished.", step === 3 ? 19000 : 50);
+  });
+  try {
+    assert.equal(await h.agent.prompt("Plan a fix", () => {}), "completed");
+    assert.equal(await h.agent.prompt("Read this log " + "log ".repeat(6500), () => {}), "completed");
+    assert.equal(await h.agent.prompt("Continue", () => {}), "completed");
+    const last = JSON.stringify(h.requests.at(-1)?.messages);
+    assert.ok(last.includes("summary-marker-95"), "Pi did not compact");
+    assert.match(last, /Zuse context snapshot.*retain-95/);
+  } finally { await h.close(); }
+});
+
+test("init asks for a proposal and sends no dependency procedure for a plain request", async () => {
+  const h = await harness((_body, response) => respond(response, "Guide"));
+  try {
+    assert.equal(await h.agent.prompt("/init", () => {}), "completed");
+    const request = JSON.stringify(h.requests[0]?.messages);
+    assert.match(request, /propose a concise ZUSE.md/);
+    assert.doesNotMatch(request, /legacyPeerDeps/);
+  } finally { await h.close(); }
+});
 
 test("real Pi loop reads, edits, runs a check, and keeps follow-up context", { timeout: 30000 }, async () => {
   let step = 0;

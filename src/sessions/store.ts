@@ -21,7 +21,7 @@ export interface SessionPersistence {
   assertOwned(): void;
   save(): Promise<void>;
   resume(): Promise<{ archive: () => Promise<string>; history: string; checkpoint: Checkpoint }>;
-  commit(entries: HistoryEntry[], reason: string, saveWorkspace: (path: string) => Promise<void>, dirty?: boolean): Promise<Checkpoint>;
+  commit(entries: HistoryEntry[], reason: string, saveWorkspace: (path: string) => Promise<void>, dirty?: boolean, notesHead?: string): Promise<Checkpoint>;
   writeRunHistory(entries: HistoryEntry[]): Promise<void>;
   close(): Promise<void>;
 }

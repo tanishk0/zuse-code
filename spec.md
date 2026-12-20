@@ -185,31 +185,29 @@ PKCE, encrypted refreshable credentials, hashed browser sessions and repository
 access checks at selection, submission and worker start. A disposable importer
 brokers read-only authenticated cloning; the coding sandbox stays offline and
 credential-free. Real OAuth/private cloning need the user's App registration.
-See [Phase 7 setup and boundaries](docs/phase-7.md).
+See [GitHub App setup](docs/operations.md#github-app-setup).
 Phase 6 adds a trusted gateway module in the worker via Pi's streaming hook,
 PostgreSQL token/storage ledgers, informational compute telemetry and configurable concurrency/workspace
-admission and owner-scoped `GET /usage`. See [Phase 6](docs/phase-6.md) for exact
-reset, reservation, crash and legacy-development-CLI semantics. The deployment's
+admission and owner-scoped `GET /usage`. See [usage and limits](docs/operations.md#usage-and-limits). The deployment's
 single configured model is currently the allowlist; additional models are not yet registered.
 Phase 8 adds trusted `webSearch` (Brave), `webFetch` and `askUser` tools. A question
 is published after checkpointing and sandbox cleanup; its run waits without compute.
 An owner-authorized answer atomically creates a linked continuation run in the
 same session. Identical retries return the same continuation; earlier commands
 are not replayed. Web calls have separate request quotas and public-network
-validation. See [Phase 8 behavior and setup](docs/phase-8.md).
+validation. See [sandbox tools](docs/operations.md#inside-the-sandbox).
 Phase 9 adds immutable checkpoint-based reviews, binary patch export and explicit
 approval hashes bound to a revision/destination. A separate durable publication
 queue creates or fast-forwards task branches and creates/updates the session PR
 through trusted GitHub APIs, including consented fork creation where permitted.
-Later edits cannot enter an already approved artifact. See [Phase 9](docs/phase-9.md)
-for permissions, recovery, bounds and account-specific verification.
+Later edits cannot enter an already approved artifact. See [publishing permissions](docs/operations.md#publishing-permissions).
 Phase 10 adds a minimal Vite/React/TypeScript browser workspace with a session
 sidebar, GitHub/development sign-in, repository and branch selection, persisted
 SSE replay, collapsible tool activity, durable question answers, review/patch
 export, revision-bound publishing approval and usage information. Fastify serves
 the compiled frontend on the API origin; Vite proxies same-origin APIs in development.
 Only the deployment's currently configured model is exposed; this phase does not
-enable unverified additional models. See [Phase 10](docs/phase-10.md).
+enable unverified additional models. See [browser workspace](web/README.md).
 Existing Phase 3 filesystem sessions remain available through explicit local mode.
 
 Multiple repositories in one session, general repository creation (except the approved publishing fork flow), browser tools, live previews, browser IDE, interactive terminal, per-file publishing selection, mid-run steering, cross-session memory/RAG, multi-agent orchestration, MCP tools, scheduled tasks, LSP, user-managed skills, billing, paid tiers, shared task visibility/teams and custom compaction. Add only after explicit approval.

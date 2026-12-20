@@ -18,6 +18,7 @@ from harbor.models.agent.context import AgentContext
 
 from .runtime import ROOT, sha256
 from .trajectory import convert
+from .observability import active_trial
 
 
 class ZuseInfrastructureError(RuntimeError):
@@ -242,11 +243,15 @@ code=$?; rm -f "$index"; exit "$code"'''
                 await send({"type": "cancel"})
 
         try:
+            trace = active_trial(self.logs_dir)
             await send({"instruction": instruction, "cwd": self.cwd, "logs": str(self.logs_dir.resolve()),
+                        "trace": trace is not None,
                         "limiter": self.limiter, "rpm": self.rpm})
             async for line in self.process.stdout:
                 message = json.loads(line)
                 kind = message.get("type")
+                if trace:
+                    trace.bridge(message)
                 if kind == "tool":
                     if current_tool and not current_tool.done():
                         raise ZuseInfrastructureError("Concurrent tools violate the sequential adapter contract.")

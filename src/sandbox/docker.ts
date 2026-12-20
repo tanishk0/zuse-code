@@ -33,7 +33,11 @@ async function importFiles(directory: string, seed: (files: ImportFile[]) => Pro
   let total = 0, entries = 0, batch = 0;
   async function walk(relative: string) {
     for (const entry of await readdir(join(root, relative), { withFileTypes: true })) {
-      if (excluded.has(entry.name) || entry.name === ".env" || entry.name.startsWith(".env.")) continue;
+      // Allow only the Markdown rule directory from the otherwise private .zuse tree.
+      if (relative === ".zuse" && (entry.name !== "rules" || !entry.isDirectory())) continue;
+      if (relative === ".zuse/rules" && (!entry.isFile() || !/^[\w.-]+\.md$/.test(entry.name))) continue;
+      if ((excluded.has(entry.name) && !(entry.name === ".zuse" && !relative && entry.isDirectory())) ||
+          entry.name === ".env" || entry.name.startsWith(".env.")) continue;
       if (++entries > source.entries) throw new Error("Workspace exceeds 50,000 filesystem entries.");
       const path = relative ? `${relative}/${entry.name}` : entry.name;
       const info = await lstat(join(root, path));

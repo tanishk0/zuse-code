@@ -11,6 +11,7 @@ import { fileHash, type Checkpoint, type HistoryEntry, type SavedState, type Ses
 import { appendHistory, extendHistory, readHistory, type HistoryCursor } from "./history.js";
 import { Budgets, lockQuota } from "../quotas/budgets.js";
 import { WorkspaceBundles } from "./bundles.js";
+import { NOTES, readNotes, type Notes } from "../context/memory.js";
 
 export class PostgresSessionStore implements SessionPersistence {
   private readonly bundles: WorkspaceBundles;
@@ -89,7 +90,25 @@ export class PostgresSessionStore implements SessionPersistence {
     this.state.updatedAt = new Date().toISOString();
   }
   private history?: HistoryCursor;
-  async commit(entries: HistoryEntry[], reason: string, saveWorkspace: (path: string) => Promise<void>, dirty = true): Promise<Checkpoint> {
+  async projectNotes(): Promise<Notes> {
+    this.assertOwned();
+    // Use only current checkpoint pointers from other ready sessions in the same project.
+    const result = await this.client.query(`SELECT e.entry FROM sessions target
+      JOIN sessions s ON s.owner_id=target.owner_id AND s.id<>target.id AND s.status='ready'
+        AND ((s.repository IS NULL AND target.repository IS NULL AND s.workspace_ref=target.workspace_ref)
+          OR (s.repository->>'repoId'=target.repository->>'repoId'))
+      JOIN checkpoints c ON c.session_id=s.id AND c.id=s.checkpoint_id
+      JOIN session_entries e ON e.session_id=s.id AND e.head=c.notes_head
+      WHERE target.id=$1 AND target.status='ready'
+      ORDER BY c.created_at DESC LIMIT 16`, [this.state.id]);
+    const notes: Notes = {};
+    for (const row of result.rows.reverse()) {
+      const entry = JSON.parse(row.entry);
+      if (entry.type === "custom" && entry.customType === NOTES) Object.assign(notes, readNotes(entry.data));
+    }
+    return notes;
+  }
+  async commit(entries: HistoryEntry[], reason: string, saveWorkspace: (path: string) => Promise<void>, dirty = true, notesHead?: string): Promise<Checkpoint> {
     await this.verifyFence();
     const previous = this.state.checkpoint;
     const id = randomUUID();
@@ -122,9 +141,9 @@ export class PostgresSessionStore implements SessionPersistence {
         await lockQuota(this.client);
         await this.verifyFence();
         await appendHistory(this.client, this.state.id, rows);
-        await this.client.query(`INSERT INTO checkpoints(id,session_id,reason,workspace_key,workspace_hash,history_hash,created_at,parent_id,bundle_hash,git_commit,history_head)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-          [id, this.state.id, reason, workspaceKey, workspaceHash, digest, checkpoint.createdAt, parent, bundleHash, gitCommit ?? base?.git_commit, next.head]);
+        await this.client.query(`INSERT INTO checkpoints(id,session_id,reason,workspace_key,workspace_hash,history_hash,created_at,parent_id,bundle_hash,git_commit,history_head,notes_head)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+          [id, this.state.id, reason, workspaceKey, workspaceHash, digest, checkpoint.createdAt, parent, bundleHash, gitCommit ?? base?.git_commit, next.head, notesHead ?? null]);
         const changed = await this.client.query("UPDATE sessions SET checkpoint_id=$2,status='ready',updated_at=now() WHERE id=$1 AND status!='deleted' RETURNING id", [this.state.id, id]);
         if (!changed.rowCount) throw new Error("Session was deleted before checkpoint publication.");
       });

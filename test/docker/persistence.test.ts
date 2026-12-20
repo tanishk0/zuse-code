@@ -70,14 +70,20 @@ test("session survives app restart with prior messages in the next model request
   const workspace = join(root, "input");
   const { mkdir } = await import("node:fs/promises"); await mkdir(workspace);
   await writeFile(join(workspace, "original.txt"), "original");
+  await mkdir(join(workspace, ".zuse", "rules"), { recursive: true });
+  await mkdir(join(workspace, "src"));
+  await writeFile(join(workspace, "ZUSE.md"), "guide-root-73");
+  await writeFile(join(workspace, "src", "ZUSE.md"), "guide-nested-73");
+  await writeFile(join(workspace, ".zuse", "rules", "text.md"), "---\npaths: src/**/*.txt\n---\nrule-text-73");
+  await writeFile(join(workspace, ".zuse", "private.md"), "not-for-import-73");
   let step = 0;
   const requests: string[] = [];
   const server = createServer(async (req, res) => {
     let input = ""; for await (const chunk of req) input += String(chunk); requests.push(input);
     switch (step++) {
-      case 0: reply(res, undefined, { name: "write", args: { path: "remember.txt", content: "orchid-73" } }); break;
+      case 0: reply(res, undefined, { name: "write", args: { path: "src/remember.txt", content: "orchid-73" } }); break;
       case 1: reply(res, "Saved orchid-73."); break;
-      case 2: reply(res, undefined, { name: "read", args: { path: "remember.txt" } }); break;
+      case 2: reply(res, undefined, { name: "read", args: { path: "src/remember.txt" } }); break;
       default: reply(res, "The saved value is orchid-73.");
     }
   });
@@ -91,6 +97,10 @@ test("session survives app restart with prior messages in the next model request
     session = await createSession(config, workspace, options);
     const id = session.id;
     assert.equal(await session.prompt("Remember orchid-73 in a file.", () => {}), "completed");
+    assert.match(requests[0]!, /guide-root-73/);
+    assert.doesNotMatch(requests[0]!, /guide-nested-73|rule-text-73|not-for-import-73/);
+    assert.match(requests[1]!, /guide-nested-73/);
+    assert.match(requests[1]!, /rule-text-73/);
     const firstContainer = session.containerName!;
     await session.close(); session = undefined;
     await assert.rejects(dockerCommand(["inspect", firstContainer]), /no such/i);
@@ -101,6 +111,8 @@ test("session survives app restart with prior messages in the next model request
     const events: AgentEvent[] = [];
     assert.equal(await session.prompt("Read the file I asked you to remember.", (event) => events.push(event)), "completed");
     assert.ok(requests[2]?.includes("Remember orchid-73 in a file."));
+    assert.match(JSON.parse(requests[2]!).messages.find((m: {content: string}) =>
+      m.content?.startsWith?.("Zuse context snapshot")).content, /src\/remember.txt/);
     assert.ok(events.some((event) => event.type === "tool.completed" && event.text.includes("orchid-73")));
     assert.match(await readFile(join(session.store.directory, `run-${session.store.state.lastRun!.id}.jsonl`), "utf8"), /"role":"user"/);
     assert.equal(await readFile(join(workspace, "original.txt"), "utf8"), "host-only-change");

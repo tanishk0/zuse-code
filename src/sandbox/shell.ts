@@ -6,7 +6,7 @@ import type { DownloadChunk } from "../web/http.js";
 const yield_time_ms = Type.Optional(Type.Integer({ minimum: 0, maximum: 60000 }));
 export const shellTools = [
   { name: "exec_command", label: "Run command",
-    description: "Run in the workspace's persistent Bash. Prior cd, variables, exports, functions and options carry over. Use pwd to check location. A busy shell uses another terminal. isolated:true starts a one-off shell at the workspace root, as does tty:true for terminal programs. Returns exit_code or a running session_id after yield_time_ms (default 10000). For servers use isolated:true, a short yield and no &. Up to three running commands.",
+    description: "Run in the workspace's persistent Bash. Prior cd, variables, exports, functions and options carry over. Use pwd to check location. A busy shell uses another terminal. isolated:true starts a one-off shell at the workspace root, as does tty:true for terminal programs. Returns exit_code or a running session_id after yield_time_ms (default 10000). Servers can run in persistent Bash with logs redirected and & (save $! to stop them). Background jobs stop at task end. For a controllable session_id use isolated:true with a short yield and no &. Up to three foreground sessions.",
     parameters: Type.Object({ cmd: Type.String({ minLength: 1, maxLength: 32000 }), tty: Type.Optional(Type.Boolean()), isolated: Type.Optional(Type.Boolean()), yield_time_ms }, { additionalProperties: false }) },
   { name: "write_stdin", label: "Continue command",
     description: "Send input to a running session. Empty chars polls for new output. Send a newline to submit input, Ctrl+D for EOF, or Ctrl+C alone to stop. Default wait 1000 ms.",

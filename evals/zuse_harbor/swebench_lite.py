@@ -12,6 +12,26 @@ from .runtime import ROOT, CACHE, sha256
 
 HARBOR_ADAPTER_COMMIT = "5e117052dfa4a6262c93fc5d5655473b0ce38969"
 LITE_REVISION = "b0dde1093fe417d83b7184254edf8199c1f0dff5"
+# Same versions as the two corrected baseline trials. The shallow repository
+# lacks tags, so reinstalling without these pins produces pytest 0.1.dev1.
+PYTEST_VERSIONS = {
+    "pytest-dev__pytest-7220": "5.4.1.dev380+g56bf819c2.d20260815",
+    "pytest-dev__pytest-8365": "6.3.0.dev202+g4964b468c.d20260815",
+}
+
+
+def pin_pytest_verifier(target):
+    version = PYTEST_VERSIONS.get(target.name)
+    if version:
+        script = target / "tests/test.sh"
+        source = script.read_bytes()
+        install = b"python -m pip install -e ."
+        if source.count(install) != 1 or b"SETUPTOOLS_SCM_PRETEND_VERSION=" in source:
+            raise ValueError(f"Unexpected pytest verifier installer in {target.name}")
+        script.write_bytes(source.replace(install, f"SETUPTOOLS_SCM_PRETEND_VERSION={version} ".encode() + install))
+    return version
+
+
 FILES = ["__init__.py", "adapter.py", "utils.py", "task-template/instruction.md", "task-template/task.toml",
          "task-template/tests/test.sh", "task-template/environment/Dockerfile", "task-template/solution/solve.sh"]
 

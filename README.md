@@ -122,4 +122,4 @@ Open **Review** to check the one-file diff and test output. **Export patch** sav
 
 The Harbor commands require Python 3.12 and `uv`. See the [evaluation setup](evals/README.md#first-run-without-an-api-key) for dependencies and the [local test guide](docs/local-testing.md) for Windows and integration tests.
 
-[Development and operations](docs/operations.md) · [Code map](docs/operations.md#explore-the-code) · [GitHub App setup](docs/phase-7.md) · [Engineering review](docs/engineering-review.md)
+[Development and operations](docs/operations.md) · [Code map](docs/operations.md#explore-the-code) · [GitHub App setup](docs/operations.md#github-app-setup) · [Engineering review](docs/engineering-review.md)

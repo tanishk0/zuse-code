@@ -18,7 +18,7 @@ const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const iterator = lines[Symbol.asyncIterator]();
 const first = await iterator.next();
 if (first.done) throw new Error("Missing Harbor initialization.");
-const init = JSON.parse(first.value) as { instruction: string; cwd: string; logs: string; limiter: string; rpm: number };
+const init = JSON.parse(first.value) as { instruction: string; cwd: string; logs: string; limiter: string; rpm: number; trace?: boolean };
 const config = loadConfig();
 const logs = resolve(init.logs);
 await mkdir(logs, { recursive: true });
@@ -66,6 +66,7 @@ let usageComplete = true;
 let input = 0, output = 0, cache = 0;
 let failureClass: string | undefined;
 const stream: StreamFunction = (model, context, options) => lazyStream(model, async () => {
+  if (init.trace) send({ type: "generation.started" });
   const transport = modelRequest(120_000, options?.signal);
   let attempts = 0, throttledAt: number | undefined;
   const upstream = openAICompletionsApi().streamSimple(model, context, { ...options,
@@ -103,6 +104,11 @@ const stream: StreamFunction = (model, context, options) => lazyStream(model, as
           if (event.type === "error" && transport.timeout) failureClass = "infrastructure";
           const message = event.type === "done" ? event.message : event.error;
           const known = message.usage.totalTokens > 0;
+          if (init.trace) {
+            const { input, output, cacheRead, cacheWrite } = message.usage;
+            send({ type: "generation.ended", error: event.type === "error",
+              usage: known ? { input, output, cacheRead, cacheWrite } : undefined });
+          }
           usageComplete &&= known;
           if (known) { input += message.usage.input + message.usage.cacheRead + message.usage.cacheWrite;
             output += message.usage.output; cache += message.usage.cacheRead; }
