@@ -9,7 +9,12 @@
     padding: 0.625rem 1rem;
   }
 }
-@media (max-width: 880px) {
+@container (max-width: 38rem) {
+  .session-header,
+  .timeline-inner,
+  .compose-area {
+    padding-inline: 1rem;
+  }
   .session-header {
     gap: 0.375rem;
   }
@@ -24,6 +29,31 @@
   .session-header .pr-action {
     padding-inline: 0.5rem;
   }
+}
+@container workspace (max-width: 46rem) {
+  .session-layout.reviewing {
+    flex-direction: column;
+  }
+  .reviewing .chat-pane {
+    display: contents;
+    container-type: normal;
+  }
+  .reviewing .compose-area {
+    order: 1;
+  }
+  .review-divider {
+    display: none;
+  }
+  .review-panel {
+    flex: 2.5;
+    border-block: 1px solid var(--border);
+  }
+  .panel-heading {
+    min-height: 3.25rem;
+    padding-block: 0.375rem;
+  }
+}
+@media (max-width: 880px) {
   .sidebar {
     padding: 0.625rem;
   }
@@ -151,7 +181,7 @@
     max-width: 92%;
   }
 }
-@media (max-width: 420px) {
+@container (max-width: 420px) {
   .session-header .pr-action {
     font-size: 0;
     gap: 0;
@@ -162,6 +192,8 @@
   .review-actions .quiet:first-child {
     border-radius: var(--radius);
   }
+}
+@media (max-width: 420px) {
   .task-footer {
     gap: 0.25rem;
     padding-inline: 0.5rem;
