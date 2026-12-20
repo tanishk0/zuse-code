@@ -10,6 +10,7 @@ import { Brand } from "../../components/Brand";
 import { Icon } from "../../components/Icon";
 import { Modal } from "../../components/Modal";
 import { ReviewPanel } from "../reviews/ReviewPanel";
+import { ReviewSplit } from "../reviews/ReviewSplit";
 import { QuestionForm } from "./components/QuestionForm";
 import { Timeline } from "./Timeline";
 import { useSession } from "./hooks/useSession";
@@ -149,7 +150,7 @@ export function SessionView({
     anchor.current = { turn, top: top(turn) };
   }, [runs[0]?.id, data.hasOlder]);
   useLayoutEffect(() => {
-    if (!reviewing && pinned.current && timeline.current)
+    if (pinned.current && timeline.current)
       timeline.current.scrollTop = timeline.current.scrollHeight;
   }, [events, runs.length, question?.id, reviewing, savedReview?.id]);
   useEffect(() => {
@@ -244,7 +245,25 @@ export function SessionView({
     });
   }
   return (
-    <div className="session-layout">
+    <ReviewSplit
+      review={
+        reviewing && (
+          <ReviewPanel
+            session={session}
+            onLoaded={(review) => {
+              setSavedReview(review);
+              setReviewedTurn(last?.id);
+            }}
+            disabled={blocked}
+            publications={publications}
+            preparing={reviewing === "pr"}
+            setPreparing={(value) => setReviewing(value ? "pr" : "changes")}
+            refreshed={refresh}
+            close={() => setReviewing(undefined)}
+          />
+        )
+      }
+    >
       <main className="chat-pane">
         <header className="session-header">
           <div className="session-title">
@@ -296,6 +315,7 @@ export function SessionView({
             <button
               className={`quiet ${reviewing === "changes" ? "selected" : ""}`}
               aria-label="Review"
+              aria-controls={reviewing ? "review-panel" : undefined}
               aria-expanded={reviewing === "changes"}
               disabled={blocked && !reviewing}
               onClick={() =>
@@ -355,6 +375,7 @@ export function SessionView({
           {session.repository && (
             <button
               className="primary pr-action"
+              aria-controls={reviewing ? "review-panel" : undefined}
               disabled={blocked || publishing}
               aria-expanded={reviewing === "pr"}
               onClick={() =>
@@ -519,52 +540,36 @@ export function SessionView({
                   ))}
                 </button>
               )}
-            {reviewing ? (
-              <ReviewPanel
-                session={session}
-                onLoaded={(review) => {
-                  setSavedReview(review);
-                  setReviewedTurn(last?.id);
-                }}
-                disabled={blocked}
-                publications={publications}
-                preparing={reviewing === "pr"}
-                setPreparing={(value) => setReviewing(value ? "pr" : "changes")}
-                refreshed={refresh}
-                close={() => setReviewing(undefined)}
-              />
-            ) : (
-              session.repository && (
-                <div className="row pr-status small">
-                  {latestPublication?.status === "failed" && !blocked && (
+            {!reviewing && session.repository && (
+              <div className="row pr-status small">
+                {latestPublication?.status === "failed" && !blocked && (
+                  <button
+                    className="quiet"
+                    onClick={() => setReviewing("changes")}
+                  >
+                    Publishing failed · View details
+                  </button>
+                )}
+                {publishing ? (
+                  <span role="status">Publishing to GitHub…</span>
+                ) : (
+                  hasDraft &&
+                  !blocked &&
+                  !publications.some(
+                    (p) =>
+                      p.status === "succeeded" &&
+                      p.created_at >= last.created_at,
+                  ) && (
                     <button
                       className="quiet"
-                      onClick={() => setReviewing("changes")}
+                      onClick={() => setReviewing("pr")}
                     >
-                      Publishing failed · View details
+                      <Icon name="pull" />
+                      {pushDraft ? "Review direct push" : "Review PR draft"}
                     </button>
-                  )}
-                  {publishing ? (
-                    <span role="status">Publishing to GitHub…</span>
-                  ) : (
-                    hasDraft &&
-                    !blocked &&
-                    !publications.some(
-                      (p) =>
-                        p.status === "succeeded" &&
-                        p.created_at >= last.created_at,
-                    ) && (
-                      <button
-                        className="quiet"
-                        onClick={() => setReviewing("pr")}
-                      >
-                        <Icon name="pull" />
-                        {pushDraft ? "Review direct push" : "Review PR draft"}
-                      </button>
-                    )
-                  )}
-                </div>
-              )
+                  )
+                )}
+              </div>
             )}
           </div>
         </div>
@@ -683,6 +688,6 @@ export function SessionView({
           </form>
         </div>
       </main>
-    </div>
+    </ReviewSplit>
   );
 }
