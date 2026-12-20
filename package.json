@@ -7,6 +7,8 @@
     "node": ">=22.19.0"
   },
   "scripts": {
+    "deploy:pack": "npm run build:ui && node deploy/pack.mjs",
+    "deploy:smoke": "node deploy/smoke.mjs",
     "start": "tsx src/start-local.ts",
     "eval": "node --env-file-if-exists=.env evals/cli.mjs",
     "eval:smoke": "uv --cache-dir evals/.cache/uv run --project evals --frozen python evals/tests/smoke_pipeline.py",
