@@ -6,7 +6,7 @@
 
 <sub>TypeScript · React · Fastify · Pi SDK · PostgreSQL · Redis · Docker · Harbor · Langfuse</sub>
 
-[▶ Watch the demo (32s)](docs/assets/Zuse-Code-Studio.mp4?raw=true) · [See the results](#evaluation-results) · [Explore the architecture](#architecture) · [Run locally](#run-locally)
+[▶ Watch the demo (32s)](docs/assets/Zuse-Code-Studio.mp4?raw=true) · [See the results](#evaluation-results) · [Architecture](#architecture) · [Context and memory](#context-engineering-and-memory) · [Run locally](#run-locally)
 
 </div>
 
@@ -75,13 +75,65 @@ flowchart LR
     API -->|Server-sent events| UI
 ```
 
-### Three decisions behind the agent
+### Background workers
 
-**1. Save the work before queueing it.** The API writes the run and its queue notification in one PostgreSQL transaction. If Redis is unavailable, the dispatcher can retry. A session lock and renewable lease prevent a stale worker from publishing checkpoints after another worker takes over. [Run lifecycle](src/jobs/runs.ts) · [Event replay](src/api/stream.ts)
+The API saves each task in PostgreSQL before sending its ID through Redis and BullMQ. A separate worker runs the task, so you can close the tab while it works. [How workers claim tasks](docs/operations.md#background-execution)
 
-**2. Give the model a way back to the evidence.** A long test log can crowd out the original task. Zuse keeps a preview and a reference to the full output. The agent can retrieve details with `readOutput` and record constraints or unfinished work with `updateTask`. The context manager selects relevant project guidance before each model call. [Context manager](src/context/manager.ts) · [Design and trade-offs](docs/context-engineering.md)
+### Live streaming
 
-**3. Tie approval to the exact code reviewed.** The worker runs file, shell and Chromium tools in a Linux container. A checkpoint pairs a Git snapshot with the corresponding conversation state. If the code changes after review, publishing the new snapshot requires fresh approval. [Sandbox runtime](docs/sandbox-runtime.md) · [Checkpoint recovery](docs/session-storage.md) · [Publishing worker](src/publishing/worker.ts)
+The browser shows the agent’s replies, commands and test output as they arrive. If you reconnect, it picks up from the last event you saw without running commands again. [How event replay works](docs/operations.md#streaming-and-reconnects)
+
+### Docker sandboxing
+
+Zuse edits a copy of your project inside a Linux container. Shell commands and tests run there with limits on memory, CPU and network access, leaving your original files untouched. [Sandbox limits and network policy](docs/sandbox-runtime.md)
+
+### Browser previews
+
+The agent can start your app in the sandbox and open it in Chromium. It can click through a form, check console errors and capture screenshots to verify a UI change. [How browser previews work](docs/sandbox-runtime.md#browser-previews)
+
+### Web research
+
+The agent can fetch public documentation and search the web when you configure a search provider. A separate worker handles these requests so search credentials stay outside the sandbox. [Web tools and access settings](docs/operations.md#inside-the-sandbox)
+
+### Parallel investigations
+
+The agent can ask several read-only assistants to investigate different parts of a problem at once. For example, one can trace a failing request while another checks the tests. Only the main agent edits files. [How delegation works](docs/operations.md#background-execution)
+
+### Questions during a task
+
+When the agent needs a decision, it can save a question and pause. You can come back later, answer in the workspace and let the agent continue from where it stopped. [How a task pauses and resumes](docs/operations.md#background-execution)
+
+### State and persistence
+
+Each checkpoint pairs a snapshot of the files with the conversation at that point. After a restart, the agent can resume from the last saved pair without automatically repeating interrupted commands. [How sessions are saved and recovered](docs/session-storage.md)
+
+### Review and publishing
+
+Inspect the diff and test output, then export a patch or approve a GitHub pull request. Approval applies to the exact files you reviewed. Later changes need fresh approval. [Review and GitHub setup](docs/operations.md#review-and-publish)
+
+### Usage limits
+
+Zuse tracks token usage across the main agent and its assistants. You can set hourly and weekly budgets, limit concurrent runs and cap storage for saved projects. [Configure usage limits](docs/operations.md#usage-and-limits)
+
+## Context engineering and memory
+
+We used the **Pi SDK** to manage conversations, call tools and summarize long chats. We built **custom context engineering** on top of Pi to choose what the agent sees before each step. [How Zuse builds context](docs/context-engineering.md#1-what-the-model-sees)
+
+### Project guidance
+
+Zuse reads project instructions from `ZUSE.md` and looks for rules that apply to the file the agent opens. For example, opening a checkout component can bring in your team’s accessibility guidelines. [Write project rules](docs/context-engineering.md#2-project-discovery-and-zusemd)
+
+### Task memory
+
+The agent can keep notes on your requirements, decisions and unfinished work. Even after a long chat gets summarized, it can remember to test the checkout button with a keyboard. [What stays with a task](docs/context-engineering.md#3-task-memory-and-checkpoint-recovery)
+
+### Project memory
+
+The agent can save reusable facts, such as how to run accessibility tests. Other sessions for the same user and project can use those notes without loading earlier chats. [How notes are shared](docs/context-engineering.md#4-project-memory-across-sessions)
+
+### Long tool results
+
+When a test prints thousands of lines, Zuse shows the agent a short preview that highlights likely errors. The agent can read more of the saved log whenever it needs the details. [How Zuse handles large outputs](docs/context-engineering.md#5-large-outputs-compaction-and-limits)
 
 ## Run locally
 
