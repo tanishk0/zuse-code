@@ -3,7 +3,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { allPages, api, response } from "../../lib/api";
 import { usePreferences } from "../settings/preferences";
 import { Icon } from "../../components/Icon";
-import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { ReviewDiff } from "./components/ReviewDiff";
 import { ReviewReports } from "./components/ReviewReports";
 import {
@@ -45,14 +44,19 @@ export function ReviewPanel({
     const timer = setTimeout(() => setCopied(false), 1500);
     return () => clearTimeout(timer);
   }, [copied]);
-  const panel = useRef<HTMLDialogElement>(null);
-  const compact = useMediaQuery("(max-width: 640px)");
+  const panel = useRef<HTMLElement>(null);
+  const scroll = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    const dialog = panel.current!;
-    if (compact) dialog.show();
-    else dialog.showModal();
-    return () => dialog.close();
-  }, [compact]);
+    const pane = panel.current!;
+    const trigger = pane.parentElement?.querySelector<HTMLElement>(
+      '[aria-expanded="true"][aria-controls="review-panel"]',
+    );
+    pane.focus({ preventScroll: true });
+    return () => {
+      if (pane.contains(document.activeElement))
+        trigger?.focus({ preventScroll: true });
+    };
+  }, [preparing]);
   const published = publications.find((p) => p.pr_url);
   const previous = published?.plan;
   const [installations, setInstallations] = useState<Installation[]>([]),
@@ -116,13 +120,12 @@ export function ReviewPanel({
     }
   }
   useEffect(() => {
-    const target =
-      panel.current?.querySelector<HTMLElement>('[role="alert"]') ??
-      panel.current;
-    target?.focus({ preventScroll: true });
-    if (compact || target !== panel.current)
-      target?.scrollIntoView({ block: "start" });
-    else panel.current?.scrollTo(0, 0);
+    // Loading a review or polling GitHub must not take focus from the chat.
+    if (document.activeElement === document.body)
+      panel.current?.focus({ preventScroll: true });
+    const alert = scroll.current?.querySelector<HTMLElement>('[role="alert"]');
+    if (alert) alert.scrollIntoView({ block: "nearest" });
+    else scroll.current?.scrollTo(0, 0);
   }, [preparing, review?.id, plan?.status, error]);
   useEffect(() => {
     const controller = new AbortController();
@@ -223,10 +226,10 @@ export function ReviewPanel({
   );
   const noChanges = !review?.files.length && !published;
   return (
-    <dialog
-      onCancel={(e) => {
-        e.preventDefault();
-        close();
+    <aside
+      id="review-panel"
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.defaultPrevented) close();
       }}
       ref={panel}
       tabIndex={-1}
@@ -234,7 +237,8 @@ export function ReviewPanel({
       aria-label="Review changes"
     >
       <div className="panel-heading">
-        <div>
+        <Icon name={preparing ? "pull" : "panel"} size={20} />
+        <div className="grow">
           <strong>
             {preparing
               ? push
@@ -263,7 +267,7 @@ export function ReviewPanel({
           <Icon name="close" />
         </button>
       </div>
-      <div className="review-scroll">
+      <div className="review-scroll" ref={scroll}>
         <div className="review-toolbar row spread">
           {((!review && !busy) || stale) && (
             <button
@@ -521,7 +525,7 @@ export function ReviewPanel({
                     : currentPlan.plan.expectedHead
                       ? "This updates the open pull request."
                       : currentPlan.plan.draft
-                        ? "This opens a new draft pull request."
+                        ? "This opens a draft pull request."
                         : "This opens a new pull request."}
                 </p>
                 <dl>
@@ -541,7 +545,7 @@ export function ReviewPanel({
                   <dt>{currentPlan.plan.push ? "Commit title" : "PR title"}</dt>
                   <dd>{currentPlan.plan.title}</dd>
                 </dl>
-                <details>
+                <details open>
                   <summary>
                     {currentPlan.plan.push
                       ? "Commit description"
@@ -661,7 +665,7 @@ export function ReviewPanel({
                         setPlan(undefined);
                         setConsent(false);
                         setPreparing(true);
-                        panel.current?.scrollTo(0, 0);
+                        scroll.current?.scrollTo(0, 0);
                       }}
                     >
                       Prepare new plan
@@ -695,6 +699,6 @@ export function ReviewPanel({
           </div>
         )}
       </div>
-    </dialog>
+    </aside>
   );
 }
